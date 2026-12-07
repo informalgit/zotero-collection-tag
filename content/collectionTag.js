@@ -200,6 +200,7 @@
 
 			for (let i = 0; i < writes.length && !this._shuttingDown; i += CHUNK_SIZE) {
 				const chunk = writes.slice(i, i + CHUNK_SIZE);
+				const changedItems = [];
 				let saved = 0;
 				try {
 					await Zotero.DB.executeTransaction(async () => {
@@ -208,9 +209,31 @@
 							// 校验和写入之间条目可能已被移出分类或已打上标签，事务内再算一次
 							const tags = this.tagsFor(item, collectionIDs);
 							if (!tags.length) continue;
+							changedItems.push(item);
 							for (const name of tags) item.addTag(name, 0);
 							await item.save();
 							saved++;
+						}
+					}, {
+						onRollback: async () => {
+							if (!changedItems.length) return;
+							// 新标签的 ID 也会留在缓存里，先从数据库恢复标签表，再重载条目。
+							try {
+								await Zotero.Tags.init();
+							}
+							catch (e) {
+								Zotero.logError(e);
+							}
+							for (const item of changedItems) {
+								try {
+									await item.reload(["primaryData", "tags"], true);
+									// 保存中途失败的条目还保留着待保存的标签。
+									item._clearChanged("tags");
+								}
+								catch (e) {
+									Zotero.logError(e);
+								}
+							}
 						}
 					});
 					result.updated += saved;
