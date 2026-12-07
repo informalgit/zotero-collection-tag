@@ -99,7 +99,11 @@
 				else {
 					const parsed = JSON.parse(raw);
 					if (parsed && Array.isArray(parsed.rules)) {
-						rules = parsed.rules.map(normalizeRule).filter(Boolean);
+						const normalized = parsed.rules.map(normalizeRule);
+						if (normalized.some(rule => !rule)) {
+							throw new Error("Collection Tag: invalid rule");
+						}
+						rules = normalized;
 					}
 				}
 			}
@@ -200,6 +204,7 @@
 				try {
 					await Zotero.DB.executeTransaction(async () => {
 						for (const { item, collectionIDs } of chunk) {
+							if (this._shuttingDown) break;
 							// 校验和写入之间条目可能已被移出分类或已打上标签，事务内再算一次
 							const tags = this.tagsFor(item, collectionIDs);
 							if (!tags.length) continue;
@@ -290,7 +295,8 @@
 		/* 把现有规则补打到已有条目：只走上面的同一套判定，只增不删。
 		 * 不逐库全表扫描，只遍历"条目直接放进来就会得到标签"的分类。 */
 		async applyToExisting(onProgress) {
-			if (this._shuttingDown) return { updated: 0, failed: 0 };
+			if (this._shuttingDown) return { updated: 0, failed: 0, scanFailed: 0 };
+			let scanFailed = 0;
 			const libraryIDs = [...new Set(this._rules.map(r => r.libraryID))];
 			for (const libraryID of libraryIDs) {
 				const library = Zotero.Libraries.get(libraryID);
@@ -300,6 +306,7 @@
 					collections = Zotero.Collections.getByLibrary(libraryID, true, false) || [];
 				}
 				catch (e) {
+					scanFailed++;
 					Zotero.logError(e);
 				}
 				for (const collection of collections) {
@@ -311,11 +318,12 @@
 						}
 					}
 					catch (e) {
+						scanFailed++;
 						Zotero.logError(e);
 					}
 				}
 			}
-			const result = { updated: 0, failed: 0 };
+			const result = { updated: 0, failed: 0, scanFailed };
 			while (this._queue.size && !this._shuttingDown) {
 				const r = await this.flush(onProgress);
 				result.updated += r.updated;

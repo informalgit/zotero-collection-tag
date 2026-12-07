@@ -1,7 +1,7 @@
 {
 	"manifest_version": 2,
 	"name": "Collection Tag",
-	"version": "1.1.0",
+	"version": "1.1.1",
 	"description": "条目被加入指定分类时，自动打上该分类配置的一组标签",
 	"applications": {
 		"zotero": {

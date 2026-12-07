@@ -28,6 +28,7 @@
 	let flashTimer = null;
 	let rootObserver = null;
 	let guards = null;
+	let initGeneration = 0;
 
 	function h(tag, props, children) {
 		const el = document.createElementNS(XHTML, tag);
@@ -472,7 +473,10 @@
 			const parts = [];
 			if (r.updated) parts.push(r.updated + " 个条目已更新");
 			if (r.failed) parts.push(r.failed + " 个条目失败（详见错误控制台）");
-			flash(parts.length ? "补打完成：" + parts.join("，") : "现有条目的标签都已齐全，无需补打");
+			if (r.scanFailed) parts.push(r.scanFailed + " 个库或分类扫描失败（详见错误控制台）");
+			flash(parts.length
+				? (r.scanFailed ? "补打部分完成：" : "补打完成：") + parts.join("，")
+				: "现有条目的标签都已齐全，无需补打");
 		}
 		catch (e) {
 			Zotero.logError(e);
@@ -535,6 +539,7 @@
 	/* ---------- 初始化 ---------- */
 
 	async function init(paneRoot) {
+		const generation = ++initGeneration;
 		if (rootObserver) {
 			rootObserver.disconnect();
 			rootObserver = null;
@@ -544,13 +549,14 @@
 		root.textContent = "";
 
 		dirtyBadge = h("span", { class: "ct-dirty", hidden: true, text: "有未保存的改动" });
-		discardBtn = h("button", { type: "button", text: "放弃改动", onclick: discard });
+		discardBtn = h("button", { type: "button", text: "放弃改动", onclick: discard, disabled: true });
 		statusEl = h("span", { class: "ct-status" });
 		rowsEl = h("div", { class: "ct-rows" });
 
 		const addBtn = h("button", {
 			type: "button",
 			text: "添加规则",
+			disabled: true,
 			onclick: () => {
 				rows.push(newEmptyRow());
 				renderRows();
@@ -561,9 +567,10 @@
 			type: "button",
 			text: "应用到现有条目",
 			title: "按当前规则为已有条目补打标签（只增加标签）",
+			disabled: true,
 			onclick: applyExisting
 		});
-		const saveBtn = h("button", { type: "button", text: "保存", onclick: save });
+		const saveBtn = h("button", { type: "button", text: "保存", onclick: save, disabled: true });
 
 		const parts = [
 			h("div", { class: "ct-head" }, [
@@ -595,10 +602,14 @@
 		catch (e) {
 			Zotero.logError(e);
 		}
+		if (generation !== initGeneration || root !== paneRoot) return;
 		rows = rowsFromRules();
 		renderRows();
 		setDirty(false);
 		installGuards();
+		addBtn.disabled = false;
+		applyBtn.disabled = false;
+		saveBtn.disabled = false;
 	}
 
 	function waitForRoot() {
