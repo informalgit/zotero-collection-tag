@@ -18,7 +18,7 @@
 		if (!r || typeof r.collectionKey !== "string" || !r.collectionKey) return null;
 		if (!(Number(r.libraryID) > 0)) return null;
 		const tags = Array.isArray(r.tags)
-			? r.tags.map(t => String(t).trim()).filter(t => t)
+			? r.tags.map(t => String(t).trim().normalize("NFC")).filter(Boolean)
 			: [];
 		return {
 			libraryID: Number(r.libraryID),
@@ -200,43 +200,8 @@
 
 			for (let i = 0; i < writes.length && !this._shuttingDown; i += CHUNK_SIZE) {
 				const chunk = writes.slice(i, i + CHUNK_SIZE);
-				const changedItems = [];
-				let saved = 0;
 				try {
-					await Zotero.DB.executeTransaction(async () => {
-						for (const { item, collectionIDs } of chunk) {
-							if (this._shuttingDown) break;
-							// 校验和写入之间条目可能已被移出分类或已打上标签，事务内再算一次
-							const tags = this.tagsFor(item, collectionIDs);
-							if (!tags.length) continue;
-							changedItems.push(item);
-							for (const name of tags) item.addTag(name, 0);
-							await item.save();
-							saved++;
-						}
-					}, {
-						onRollback: async () => {
-							if (!changedItems.length) return;
-							// 新标签的 ID 也会留在缓存里，先从数据库恢复标签表，再重载条目。
-							try {
-								await Zotero.Tags.init();
-							}
-							catch (e) {
-								Zotero.logError(e);
-							}
-							for (const item of changedItems) {
-								try {
-									await item.reload(["primaryData", "tags"], true);
-									// 保存中途失败的条目还保留着待保存的标签。
-									item._clearChanged("tags");
-								}
-								catch (e) {
-									Zotero.logError(e);
-								}
-							}
-						}
-					});
-					result.updated += saved;
+					result.updated += await this.writeChunk(chunk);
 				}
 				catch (e) {
 					// 分块后失败只影响这一块，不会让整批回滚
@@ -261,6 +226,59 @@
 			return result;
 		},
 
+		async writeChunk(chunk) {
+			while (!this._shuttingDown) {
+				const missingTags = new Set();
+				const changedItems = [];
+				const saved = await Zotero.DB.executeTransaction(async () => {
+					const updates = chunk.map(write => ({
+						...write,
+						tags: this.tagsFor(write.item, write.collectionIDs)
+					}));
+					for (const { tags } of updates) {
+						for (const name of tags) {
+							if (!Zotero.Tags.getID(name)) missingTags.add(name);
+						}
+					}
+					if (missingTags.size) return 0;
+
+					let updated = 0;
+					for (const { item, collectionIDs, tags: planned } of updates) {
+						if (this._shuttingDown) break;
+						// 写入前重查成员关系和已有标签，只使用本次事务已核对的标签。
+						const tags = this.tagsFor(item, collectionIDs).filter(name => planned.includes(name));
+						if (!tags.length) continue;
+						changedItems.push(item);
+						for (const name of tags) item.addTag(name, 0);
+						await item.save();
+						updated++;
+					}
+					return updated;
+				}, {
+					onRollback: async () => {
+						for (const item of changedItems) {
+							try {
+								// 清除待保存的标签，并从数据库恢复已回滚条目的缓存。
+								item._clearChanged("tags");
+								await item.reload(["primaryData", "tags"], true);
+							}
+							catch (e) {
+								Zotero.logError(e);
+							}
+						}
+					}
+				});
+				if (!missingTags.size) return saved;
+
+				// 先提交新标签的定义。条目写入回滚时，Zotero 缓存里的标签 ID 仍然有效。
+				for (const name of missingTags) {
+					if (this._shuttingDown) return 0;
+					await Zotero.DB.executeTransaction(() => Zotero.Tags.create(name));
+				}
+			}
+			return 0;
+		},
+
 		/* 返回 { item, collectionIDs } 或 null（无需写入 / 不该写入） */
 		async prepareItem(itemID, collectionIDs) {
 			const item = await Zotero.Items.getAsync(itemID);
@@ -279,7 +297,7 @@
 
 		/* 同步计算：条目当前仍属于 collectionIDs 中的分类时，沿祖先链收集要补的标签 */
 		tagsFor(item, collectionIDs) {
-			if (!item.isTopLevelItem()) return [];
+			if (item.deleted || !item.isTopLevelItem()) return [];
 			const memberOf = new Set(item.getCollections());
 			const wanted = new Set();
 			for (const cid of collectionIDs) {

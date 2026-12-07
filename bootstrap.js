@@ -13,7 +13,10 @@ async function startup({ id, version, rootURI }) {
 	shutdownRequested = false;
 	await Zotero.initializationPromise;
 	if (shutdownRequested) return;
-	Services.scriptloader.loadSubScript(rootURI + "content/collectionTag.js", globalThis);
+	Services.scriptloader.loadSubScriptWithOptions(rootURI + "content/collectionTag.js", {
+		target: globalThis,
+		allowUnsafeURL: true
+	});
 	const ct = Zotero.CollectionTag;
 	try {
 		ct.init({ id, version, rootURI });

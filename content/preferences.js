@@ -251,8 +251,10 @@
 			updateRowError(row);
 			setDirty(true);
 			// 只让新选中的项带勾；createMenuForTarget 是按渲染时的状态打勾的
-			for (const item of popup.querySelectorAll('[checked="true"]')) {
-				if (item !== menulist.selectedItem) item.setAttribute("checked", "false");
+			for (const item of popup.querySelectorAll("[checked]")) {
+				if (item === menulist.selectedItem) continue;
+				item.removeAttribute("checked");
+				item.removeAttribute("type");
 			}
 			const item = menulist.selectedItem;
 			if (item) {
