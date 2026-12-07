@@ -1,0 +1,156 @@
+.ct-pane {
+	padding: 8px 4px;
+}
+
+.ct-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.ct-title {
+	font-size: 1.1em;
+	font-weight: 600;
+}
+
+.ct-dirty {
+	padding: 1px 8px;
+	border-radius: 10px;
+	background: rgba(255, 160, 0, 0.28);
+}
+
+.ct-desc {
+	margin: 4px 0 12px;
+	opacity: 0.8;
+}
+
+.ct-rows {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.ct-empty {
+	opacity: 0.7;
+	padding: 8px 0;
+}
+
+.ct-row {
+	border: 1px solid rgba(128, 128, 128, 0.4);
+	border-radius: 6px;
+	padding: 8px;
+}
+
+.ct-row-main {
+	display: flex;
+	gap: 8px;
+	align-items: flex-start;
+	flex-wrap: wrap;
+}
+
+.ct-dd {
+	flex: 1 1 240px;
+	min-width: 180px;
+	max-width: 100%;
+}
+
+.ct-menulist {
+	width: 100%;
+}
+
+.ct-sub {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	white-space: nowrap;
+	padding-top: 2px;
+}
+
+.ct-tags {
+	flex: 2 1 300px;
+	position: relative;
+	min-width: 200px;
+}
+
+.ct-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+	min-height: 22px;
+}
+
+.ct-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	padding: 1px 6px;
+	border-radius: 10px;
+	background: rgba(128, 128, 128, 0.25);
+}
+
+.ct-chip-x {
+	border: none;
+	background: none;
+	color: inherit;
+	cursor: pointer;
+	padding: 0 2px;
+	font-size: 1em;
+	line-height: 1;
+}
+
+.ct-tag-input {
+	width: 100%;
+	box-sizing: border-box;
+	margin-top: 4px;
+}
+
+.ct-suggest {
+	position: absolute;
+	left: 0;
+	right: 0;
+	top: 100%;
+	z-index: 20;
+	max-height: 180px;
+	overflow-y: auto;
+	border: 1px solid rgba(128, 128, 128, 0.6);
+	border-radius: 4px;
+	background: Canvas;
+	color: CanvasText;
+}
+
+.ct-option {
+	padding: 4px 8px;
+	cursor: pointer;
+}
+
+.ct-option:hover {
+	background: rgba(128, 128, 128, 0.25);
+}
+
+.ct-option-selected {
+	font-weight: 600;
+}
+
+.ct-remove {
+	flex: 0 0 auto;
+}
+
+.ct-error {
+	margin-top: 6px;
+	color: #c0392b;
+}
+
+.ct-actions {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-top: 12px;
+}
+
+.ct-spacer {
+	flex: 1 1 auto;
+}
+
+.ct-status {
+	opacity: 0.8;
+}
