@@ -137,7 +137,7 @@
 
 .ct-error {
 	margin-top: 6px;
-	color: #c0392b;
+	color: light-dark(#c0392b, #ff7b72);
 }
 
 .ct-actions {

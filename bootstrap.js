@@ -1,13 +1,19 @@
-/* Collection Tag — bootstrapped addon for Zotero 10 */
+/* Collection Tag — bootstrapped addon for Zotero */
 
 function install() {}
 
 async function startup({ id, version, rootURI }) {
 	await Zotero.initializationPromise;
-	// 加载到本插件自己的作用域（Zotero / Services / setTimeout 等都已在其中）
 	Services.scriptloader.loadSubScript(rootURI + "content/collectionTag.js", globalThis);
-	Zotero.CollectionTag.init({ id, version, rootURI });
-	await Zotero.CollectionTag.registerPane();
+	try {
+		Zotero.CollectionTag.init({ id, version, rootURI });
+		await Zotero.CollectionTag.registerPane();
+	}
+	catch (e) {
+		Zotero.logError(e);
+		Zotero.CollectionTag.shutdown();
+		delete Zotero.CollectionTag;
+	}
 }
 
 function shutdown() {
@@ -17,7 +23,10 @@ function shutdown() {
 	}
 }
 
-function uninstall() {}
+function uninstall() {
+	Zotero.Prefs.clear("collectionTag.rules");
+	Zotero.Prefs.clear("collectionTag.rules.corrupt");
+}
 
 function onMainWindowLoad() {}
 

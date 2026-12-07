@@ -4,21 +4,24 @@
  *   { "version": 1, "rules": [ { libraryID, collectionKey, includeSubcollections, tags: [] } ] }
  *
  * 触发：Zotero.Notifier 的 collection-item / add 事件，id 为 "<collectionID>-<itemID>"。
- * 处理：延后 500ms 合并一批事件，写入前重新校验条目仍属于该分类，一次事务写完。
+ * 处理：延后 500ms 合并一批事件，串行写入；每 100 条一个事务，写入前重新校验。
  */
 
 (function () {
 	const PREF_RULES = "collectionTag.rules";
+	const PREF_CORRUPT = "collectionTag.rules.corrupt";
 	const RULES_VERSION = 1;
 	const DEBOUNCE_MS = 500;
+	const CHUNK_SIZE = 100;
 
 	function normalizeRule(r) {
 		if (!r || typeof r.collectionKey !== "string" || !r.collectionKey) return null;
+		if (!(Number(r.libraryID) > 0)) return null;
 		const tags = Array.isArray(r.tags)
 			? r.tags.map(t => String(t).trim()).filter(t => t)
 			: [];
 		return {
-			libraryID: Number(r.libraryID) || 0,
+			libraryID: Number(r.libraryID),
 			collectionKey: r.collectionKey,
 			includeSubcollections: !!r.includeSubcollections,
 			// 同一行内按大小写敏感去重
@@ -30,6 +33,7 @@
 		id: null,
 		version: null,
 		rootURI: null,
+		paneID: null,
 
 		_rules: [],
 		_byKey: new Map(),      // "<libraryID>/<collectionKey>" -> rule[]
@@ -37,6 +41,8 @@
 		_timer: null,
 		_observerID: null,
 		_shuttingDown: false,
+		_flushing: Promise.resolve(),
+		_corruptBackup: null,
 
 		init({ id, version, rootURI }) {
 			this.id = id;
@@ -62,6 +68,15 @@
 				Zotero.Notifier.unregisterObserver(this._observerID);
 				this._observerID = null;
 			}
+			if (this.paneID && typeof Zotero.PreferencePanes.unregister == "function") {
+				try {
+					Zotero.PreferencePanes.unregister(this.paneID);
+				}
+				catch (e) {
+					Zotero.logError(e);
+				}
+				this.paneID = null;
+			}
 		},
 
 		async registerPane() {
@@ -77,10 +92,11 @@
 		/* ---------- 规则存取 ---------- */
 
 		reloadRules() {
-			let rules = [];
+			let rules = null;
 			try {
 				const raw = Zotero.Prefs.get(PREF_RULES);
-				if (raw) {
+				if (!raw) rules = [];
+				else {
 					const parsed = JSON.parse(raw);
 					if (parsed && Array.isArray(parsed.rules)) {
 						rules = parsed.rules.map(normalizeRule).filter(Boolean);
@@ -89,6 +105,22 @@
 			}
 			catch (e) {
 				Zotero.logError(e);
+			}
+			if (Array.isArray(rules)) {
+				this._corruptBackup = null;
+			}
+			else {
+				// 配置损坏：先把原文挪到备份 pref，防止下次保存时永久丢失
+				let raw = null;
+				try {
+					raw = Zotero.Prefs.get(PREF_RULES);
+					if (raw) Zotero.Prefs.set(PREF_CORRUPT, raw);
+				}
+				catch (e) {
+					Zotero.logError(e);
+				}
+				this._corruptBackup = raw;
+				rules = [];
 			}
 			this._rules = rules;
 			this._byKey = new Map();
@@ -106,6 +138,7 @@
 		saveRules(rules) {
 			const normalized = (rules || []).map(normalizeRule).filter(Boolean);
 			const payload = { version: RULES_VERSION, rules: normalized };
+			// 写入失败要抛给面板显示，不能静默让用户以为已保存
 			Zotero.Prefs.set(PREF_RULES, JSON.stringify(payload));
 			this.reloadRules();
 		},
@@ -119,11 +152,10 @@
 			for (const id of ids) {
 				const [collectionID, itemID] = String(id).split("-").map(Number);
 				if (!collectionID || !itemID) continue;
-				if (!this._queue.has(itemID)) this._queue.set(itemID, new Set());
-				this._queue.get(itemID).add(collectionID);
+				this.enqueue(itemID, collectionID);
 			}
 			if (!this._timer) {
-				// 延后执行，避免阻塞 Notifier.commit 链；同时把一批事件合并成一次事务
+				// 延后执行，把一批事件合并后再串行写入
 				this._timer = setTimeout(() => {
 					this._timer = null;
 					this.flush();
@@ -131,47 +163,77 @@
 			}
 		},
 
-		async flush() {
+		enqueue(itemID, collectionID) {
+			if (!this._queue.has(itemID)) this._queue.set(itemID, new Set());
+			this._queue.get(itemID).add(collectionID);
+		},
+
+		/* 串行化：上一个 flush 没跑完时，新事件只排队，不再开一条写入链 */
+		flush(onProgress) {
+			const run = this._flushing.then(() => this._runFlush(onProgress));
+			this._flushing = run.catch(e => Zotero.logError(e));
+			return this._flushing;
+		},
+
+		async _runFlush(onProgress) {
 			const batch = this._queue;
 			this._queue = new Map();
-			if (!batch.size || this._shuttingDown) return;
+			const result = { updated: 0, failed: 0, total: batch.size };
+			if (!batch.size || this._shuttingDown) return result;
 
 			const writes = [];
-			let failed = 0;
-
 			for (const [itemID, collectionIDs] of batch) {
-				if (this._shuttingDown) return;
+				if (this._shuttingDown) return result;
 				try {
 					const write = await this.prepareItem(itemID, collectionIDs);
 					if (write) writes.push(write);
 				}
 				catch (e) {
-					failed++;
+					result.failed++;
 					Zotero.logError(e);
 				}
 			}
 
-			if (writes.length) {
+			for (let i = 0; i < writes.length && !this._shuttingDown; i += CHUNK_SIZE) {
+				const chunk = writes.slice(i, i + CHUNK_SIZE);
+				let saved = 0;
 				try {
 					await Zotero.DB.executeTransaction(async () => {
-						for (const { item, tags } of writes) {
+						for (const { item, collectionIDs } of chunk) {
+							// 校验和写入之间条目可能已被移出分类或已打上标签，事务内再算一次
+							const tags = this.tagsFor(item, collectionIDs);
+							if (!tags.length) continue;
 							for (const name of tags) item.addTag(name, 0);
 							await item.save();
+							saved++;
 						}
 					});
+					result.updated += saved;
 				}
 				catch (e) {
-					failed += writes.length;
+					// 分块后失败只影响这一块，不会让整批回滚
+					result.failed += chunk.length;
 					Zotero.logError(e);
 				}
+				if (onProgress) {
+					try {
+						onProgress(Math.min(i + CHUNK_SIZE, writes.length), writes.length);
+					}
+					catch (e) {
+						Zotero.logError(e);
+					}
+				}
+				// 让出执行权，Zotero 自己的数据库操作有机会插队
+				await new Promise(resolve => setTimeout(resolve, 0));
 			}
 
-			if (failed) {
-				this.reportFailure(failed + " 个条目打标签失败，详见错误控制台");
+			if (result.failed) {
+				this.notifyUser(result.failed + " 个条目打标签失败，详见错误控制台");
 			}
+			return result;
 		},
 
-		/* 返回 { item, tags } 或 null（无需写入 / 不该写入） */
+		/* 返回 { item, collectionIDs } 或 null（无需写入 / 不该写入） */
 		async prepareItem(itemID, collectionIDs) {
 			const item = await Zotero.Items.getAsync(itemID);
 			if (!item) return null;
@@ -183,25 +245,25 @@
 
 			await item.loadAllData();
 
-			// 延后期间条目可能已被移出分类，写入前重新校验
-			const memberOf = new Set(item.getCollections());
-			const stillIn = [...collectionIDs].filter(cid => memberOf.has(cid));
-			if (!stillIn.length) return null;
+			// 先粗筛；写入前在事务里还会用同一个函数重算
+			return this.tagsFor(item, collectionIDs).length ? { item, collectionIDs } : null;
+		},
 
+		/* 同步计算：条目当前仍属于 collectionIDs 中的分类时，沿祖先链收集要补的标签 */
+		tagsFor(item, collectionIDs) {
+			if (!item.isTopLevelItem()) return [];
+			const memberOf = new Set(item.getCollections());
 			const wanted = new Set();
-			for (const cid of stillIn) {
+			for (const cid of collectionIDs) {
+				if (!memberOf.has(cid)) continue;
 				const collection = Zotero.Collections.get(cid);
 				if (collection) this.collectTags(collection, wanted);
 			}
-			if (!wanted.size) return null;
-
+			if (!wanted.size) return [];
 			// 大小写敏感；已存在的标签完全跳过，绝不调用 addTag
 			// （addTag 在同名不同 type 时会覆盖已有标签的 type）
 			const existing = new Set(item.getTags().map(t => t.tag));
-			const tags = [...wanted].filter(name => !existing.has(name));
-			if (!tags.length) return null;
-
-			return { item, tags };
+			return [...wanted].filter(name => !existing.has(name));
 		},
 
 		/* 沿祖先链收集标签：条目直接加入的分类命中所有绑定它的规则；
@@ -222,12 +284,61 @@
 				col = Zotero.Collections.get(col.parentID);
 				isSelf = false;
 			}
+			return out;
 		},
 
-		/* Zotero 10 主窗口没有状态栏，也没有通用的瞬时提示 API，
-		 * 所以失败只写调试日志（异常本身已由各处 Zotero.logError 记录），不弹窗。 */
-		reportFailure(text) {
-			Zotero.debug("[Collection Tag] " + text);
+		/* 把现有规则补打到已有条目：只走上面的同一套判定，只增不删。
+		 * 不逐库全表扫描，只遍历"条目直接放进来就会得到标签"的分类。 */
+		async applyToExisting(onProgress) {
+			if (this._shuttingDown) return { updated: 0, failed: 0 };
+			const libraryIDs = [...new Set(this._rules.map(r => r.libraryID))];
+			for (const libraryID of libraryIDs) {
+				const library = Zotero.Libraries.get(libraryID);
+				if (!library || !library.editable) continue;
+				let collections = [];
+				try {
+					collections = Zotero.Collections.getByLibrary(libraryID, true, false) || [];
+				}
+				catch (e) {
+					Zotero.logError(e);
+				}
+				for (const collection of collections) {
+					if (this._shuttingDown) break;
+					if (!this.collectTags(collection, new Set()).size) continue;
+					try {
+						for (const item of await collection.getChildItems(false, false) || []) {
+							this.enqueue(item.id, collection.id);
+						}
+					}
+					catch (e) {
+						Zotero.logError(e);
+					}
+				}
+			}
+			const result = { updated: 0, failed: 0 };
+			while (this._queue.size && !this._shuttingDown) {
+				const r = await this.flush(onProgress);
+				result.updated += r.updated;
+				result.failed += r.failed;
+			}
+			return result;
+		},
+
+		notifyUser(text) {
+			try {
+				// Zotero 的非模态提示窗；没有该 API 时退回日志
+				if (typeof Zotero.ProgressWindow != "function") throw new Error("no ProgressWindow");
+				const win = new Zotero.ProgressWindow();
+				win.changeHeadline("Collection Tag");
+				const line = new win.ItemProgress("", text);
+				line.setProgress(100);
+				line.show();
+				win.show();
+				win.startCloseTimer(5000);
+			}
+			catch (e) {
+				Zotero.debug("[Collection Tag] " + text);
+			}
 		}
 	};
 

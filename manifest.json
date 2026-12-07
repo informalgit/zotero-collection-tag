@@ -1,12 +1,11 @@
 {
 	"manifest_version": 2,
 	"name": "Collection Tag",
-	"version": "1.0.2",
+	"version": "1.1.0",
 	"description": "条目被加入指定分类时，自动打上该分类配置的一组标签",
 	"applications": {
 		"zotero": {
 			"id": "collection-tag@local",
-			"update_url": "https://example.com/collection-tag/updates.json",
 			"strict_min_version": "10.0",
 			"strict_max_version": "11.*"
 		}
