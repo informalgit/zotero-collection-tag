@@ -38,6 +38,7 @@ function fixture(source, n, match, newTagCount, existingTagCount, hot) {
 		Collections: { get: id => collections.get(id) },
 		Libraries: { get: () => ({ editable: true }), userLibraryID: 1 },
 		Items: {
+			get: id => items.get(id),
 			async getAsync(ids) {
 				count.getCalls++;
 				if (Array.isArray(ids)) {
