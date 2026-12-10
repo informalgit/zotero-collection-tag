@@ -108,7 +108,7 @@ function fixture(source, n, match, newTagCount, existingTagCount, hot) {
 		items.set(item.id, item);
 	}
 	new Function("Zotero", "setTimeout", "clearTimeout", source)(
-		Zotero, callback => ({ callback }), () => {}
+		Zotero, callback => { callback(); return 1; }, () => {}
 	);
 	const ct = Zotero.CollectionTag;
 	ct.saveRules([{ libraryID: 1, collectionKey: "A", tags: Array.from({ length: newTagCount }, (_, i) => "new-" + i) }]);
