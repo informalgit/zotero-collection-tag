@@ -106,6 +106,7 @@ function fixture() {
 	}
 
 	return {
+		Zotero,
 		plugin,
 		item,
 		collections,
@@ -218,4 +219,25 @@ test("backfill scans only rule-bound collections and opted-in descendants", asyn
 	assert.deepEqual(f.itemTags.get(20), [{ tag: "automatic", type: 0 }]);
 	assert.deepEqual(f.itemTags.get(21), [{ tag: "automatic", type: 0 }]);
 	assert.deepEqual(f.itemTags.get(22), []);
+});
+
+test("large imports bound each object preparation batch", async () => {
+ const f=fixture(); f.setRule("auto");
+ for(let i=1;i<=251;i++) f.item(i);
+ const result=await f.plugin.flush();
+ assert.equal(result.updated,251);
+ assert.equal(f.metrics.getAsyncCalls,3);
+ assert.equal(f.metrics.fullLoads,0);
+});
+test("permission change during preparation prevents writing", async () => {
+ const f=fixture(); f.setRule("auto"); f.item(1);
+ const prepare=f.plugin.prepareBatch.bind(f.plugin);
+ f.plugin.prepareBatch=async (...args)=>{
+  const writes=await prepare(...args);
+  // Simulate library becoming read-only before the write transaction.
+  f.Zotero.Libraries.get=()=>({editable:false});
+  return writes;
+ };
+ assert.equal((await f.plugin.flush()).updated,0);
+ assert.deepEqual(f.itemTags.get(1),[]);
 });
