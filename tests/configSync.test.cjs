@@ -21,7 +21,10 @@ function device(notes, libraryID = 1, groupLibraryID = 9) {
 	}
 	class Search {
 		addCondition() {}
-		async search() { metrics.searches++; return [...notes.keys()]; }
+		async search() {
+			metrics.searches++;
+			return [...notes.values()].filter(note => note.tag === "Collection Tag · Configuration").map(note => note.id);
+		}
 	}
 	const Zotero = {
 		Prefs: { get: k => prefs.get(k), set: (k,v) => { metrics.prefWrites++; prefs.set(k,v); } },
