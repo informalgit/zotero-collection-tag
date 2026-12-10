@@ -68,13 +68,14 @@
 			chain.push(current);
 			current = current.parentID ? Zotero.Collections.get(current.parentID) : null;
 		}
-		let prefix = current ? (pathLabelCache.get(current.id) || "") : (library.isGroup ? "[" + library.name + "]" : "");
+		let prefix = current ? (pathLabelCache.get(current.id) || "") : "";
 		while (chain.length) {
 			const entry = chain.pop();
 			prefix = prefix ? prefix + " › " + entry.name : entry.name;
 			pathLabelCache.set(entry.id, prefix);
 		}
-		return pathLabelCache.get(col.id) || col.name;
+		const label = pathLabelCache.get(col.id) || col.name;
+		return library.isGroup ? "[" + library.name + "] " + label : label;
 	}
 
 	async function loadData() {
@@ -222,14 +223,17 @@
 		if (!suggestionsLoaded) {
 			row._list.textContent = "正在加载标签…";
 			row._list.hidden = false;
-			ensureSuggestions().then(() => {
-				if (row._list.isConnected && document.activeElement === row._input) {
-					renderSuggestions(row, row._input.value);
-				}
-			}).catch(e => {
-				Zotero.logError(e);
-				if (row._list.isConnected) row._list.hidden = true;
-			});
+			if (!row._suggestionPending) {
+				row._suggestionPending = true;
+				ensureSuggestions().then(() => {
+					if (row._list.isConnected && document.activeElement === row._input) {
+						renderSuggestions(row, row._input.value);
+					}
+				}).catch(e => {
+					Zotero.logError(e);
+					if (row._list.isConnected) row._list.hidden = true;
+				}).finally(() => { row._suggestionPending = false; });
+			}
 			return;
 		}
 		const q = String(query || "").trim().toLowerCase();
