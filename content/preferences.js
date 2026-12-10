@@ -1,10 +1,10 @@
 /* Collection Tag — 设置面板
  *
  * 面板 DOM 全部在这里用 HTML 元素动态构建（面板容器本身是 XUL vbox）。
- * 规则行：分类下拉（完整路径，群组库带库名，只列可写库）
+ * 规则行：多分类选择（完整路径，群组库带库名，只列可写库）
  *        + "包含子分类"复选框
  *        + 标签多选（可多选已有、可输入新增）
- * 保存：整表读取 → 校验 → 一次性覆盖写入；校验失败在出错行内显示错误。
+ * 保存：多分类展开为兼容的单分类规则；校验失败在出错行内显示错误。
  */
 
 (function () {
@@ -171,6 +171,7 @@
 					title: "移除",
 					text: "×",
 					onclick: () => {
+						if (busy) return;
 						row.tags = row.tags.filter(t => t !== tag);
 						row.error = "";
 						renderChips(row);
@@ -198,6 +199,7 @@
 				onmousedown: (e) => {
 					// mousedown + preventDefault：避免输入框先失焦导致下拉关闭
 					e.preventDefault();
+					if (busy) return;
 					row.tags = selected
 						? row.tags.filter(t => t !== name)
 						: [...row.tags, name];
@@ -239,6 +241,7 @@
 					h("span", { text: label }),
 					h("button", { type: "button", class: "ct-chip-x", title: "移除分类", text: "×",
 						onclick: () => {
+							if (busy) return;
 							row.collections = row.collections.filter(c => collectionRefKey(c) !== collectionRefKey(ref));
 							row.error = "";
 							renderSelected();
@@ -251,6 +254,7 @@
 		}
 
 		function onPicked(event, collection) {
+			if (busy) return;
 			const key = selectedKey(collection);
 			if (!row.collections.some(c => collectionRefKey(c) === key)) {
 				row.collections.push({ libraryID: collection.libraryID, collectionKey: collection.key });
@@ -299,6 +303,7 @@
 		const sub = h("input", { type: "checkbox" });
 		sub.checked = !!row.includeSubcollections;
 		sub.addEventListener("change", () => {
+			if (busy) { sub.checked = row.includeSubcollections; return; }
 			row.includeSubcollections = sub.checked;
 			setDirty(true);
 		});
@@ -324,6 +329,7 @@
 		input.addEventListener("keydown", (e) => {
 			if (e.key == "Enter") {
 				e.preventDefault();
+				if (busy) return;
 				const value = input.value.trim();
 				// 大小写敏感：与条目上的去重规则保持一致
 				if (value && !row.tags.includes(value)) {
