@@ -72,6 +72,8 @@
 		return JSON.parse(decodeURIComponent(match[1]));
 	}
 	const DEBOUNCE_MS = 500;
+	const SINGLE_EVENT_MS = 20;
+	const PREPARE_CHUNK_SIZE = 100;
 	const CHUNK_SIZE = 100;
 
 	function normalizeRule(r) {
@@ -118,7 +120,7 @@
 				notify: (event, type, ids, extraData) => this.notify(event, type, ids, extraData)
 			};
 			this._observerID = Zotero.Notifier.registerObserver(
-				this._observer, ["collection-item", "item", "group"], "collection-tag"
+				this._observer, ["collection-item", "item", "item-tag", "group"], "collection-tag"
 			);
 			this.refreshSync().catch(e => Zotero.logError(e));
 		},
@@ -266,7 +268,7 @@
 			if (!note) throw new Error("未找到配置笔记，请先完成 Zotero 同步或从回收站恢复");
 			const payload = parseNote(note.getNote());
 			const { rules, unresolved } = decodePayload(payload);
-			const before = JSON.stringify(this.getRules());
+			const before = JSON.stringify(this._rules);
 			const next = JSON.stringify(rules);
 			// Avoid preference writes and index rebuilds when a notifier fires but the
 			// remote payload is unchanged. A valid remote payload also clears the UI warning.
@@ -274,7 +276,7 @@
 			else this._corruptBackup = null;
 			this._syncNoteKey = note.key;
 			this._syncUnresolved = unresolved;
-			if (before !== JSON.stringify(this.getRules())) {
+			if (before !== JSON.stringify(this._rules)) {
 				try { this.onRulesChanged?.(); } catch (e) { Zotero.logError(e); }
 			}
 		},
@@ -366,7 +368,16 @@
 
 		notify(event, type, ids, extraData) {
 			if (this._shuttingDown) return;
-			if (this.syncEnabled() && (type === "item" || type === "group")) {
+			if ((type === "item" || type === "item-tag" || type === "group") && this.syncEnabled()) {
+				if (type === "item-tag") {
+					// Marker addition/removal can introduce a second config note or invalidate the current one.
+					const markerID = Zotero.Tags.getID(SYNC_TAG);
+					if ((ids || []).some(id => {
+						const data = extraData?.[id];
+						return data?.tag === SYNC_TAG || (markerID && Number(String(id).split("-")[1]) === markerID);
+					})) this.scheduleSyncRefresh();
+					return;
+				}
 				// Group changes can resolve previously unavailable group-library rules.
 				let relevant = type === "group";
 				if (!relevant) {
@@ -374,19 +385,20 @@
 					relevant = (ids || []).some(id => {
 						const ref = Zotero.Items.getLibraryAndKeyFromID?.(id);
 						// Once identified, only the dedicated config note can change the payload.
-						if (this._syncNoteKey && ref) {
-							return ref.libraryID === userLibraryID && ref.key === this._syncNoteKey;
-						}
+						if (this._syncNoteKey && ref?.libraryID === userLibraryID && ref.key === this._syncNoteKey) return true;
 						if (ref && ref.libraryID !== userLibraryID) return false;
 						const item = Zotero.Items.get(id);
 						if (item) {
 							if (item.libraryID !== userLibraryID) return false;
-							if (this._syncNoteKey && item.key !== this._syncNoteKey) return false;
-							return item.isNote() && item.isTopLevelItem();
+							if (!item.isNote() || !item.isTopLevelItem()) return false;
+							if (!this._syncNoteKey || item.key === this._syncNoteKey) return true;
+							// Unknown/unloaded tag state must not hide a newly synced duplicate.
+							if (typeof item.hasTag !== "function") return event === "add";
+							try { return item.hasTag(SYNC_TAG); } catch (_) { return true; }
 						}
 						// Before the first successful lookup, or when a deleted object has
 						// left the cache, retain the conservative deletion refresh.
-						return event === "delete" && !ref;
+						return (event === "delete" && !ref) || event === "add";
 					});
 				}
 				if (relevant) this.scheduleSyncRefresh();
@@ -399,12 +411,12 @@
 				if (!collectionID || !itemID) continue;
 				this.enqueue(itemID, collectionID);
 			}
-			if (!this._timer) {
-				// 延后执行，把一批事件合并后再串行写入
+			if (!this._timer && this._queue.size) {
+				// Single-item latency is bounded separately; bulk notifications retain coalescing.
 				this._timer = setTimeout(() => {
 					this._timer = null;
 					this.flush();
-				}, DEBOUNCE_MS);
+				}, this._queue.size === 1 ? SINGLE_EVENT_MS : DEBOUNCE_MS);
 			}
 		},
 
@@ -443,7 +455,18 @@
 			const result = { updated: 0, failed: 0, total: batch.size };
 			if (!batch.size || this._shuttingDown) return result;
 
-			const writes = await this.prepareBatch(batch, result);
+			// Keep peak temporary data bounded, even when importing a very large library.
+			const writes = [];
+			let pending = new Map();
+			for (const [itemID, collectionIDs] of batch) {
+				if (this._shuttingDown) return result;
+				pending.set(itemID, collectionIDs);
+				if (pending.size >= PREPARE_CHUNK_SIZE) {
+					writes.push(...await this.prepareBatch(pending, result));
+					pending = new Map();
+				}
+			}
+			if (pending.size) writes.push(...await this.prepareBatch(pending, result));
 			if (this._shuttingDown) return result;
 
 			for (let i = 0; i < writes.length && !this._shuttingDown; i += CHUNK_SIZE) {
@@ -540,7 +563,7 @@
 			const wanted = new Set();
 			for (const cid of collectionIDs) {
 				const collection = Zotero.Collections.get(cid);
-				if (collection) this.collectTags(collection, wanted);
+				if (collection && !collection.deleted) this.collectTags(collection, wanted);
 			}
 			return wanted.size > 0;
 		},
@@ -668,12 +691,13 @@
 		/* 同步计算：条目当前仍属于 collectionIDs 中的分类时，沿祖先链收集要补的标签 */
 		tagsFor(item, collectionIDs, existingTags) {
 			if (item.deleted || !item.isTopLevelItem()) return [];
+			if (!Zotero.Libraries.get(item.libraryID)?.editable) return [];
 			const memberOf = new Set(item.getCollections());
 			const wanted = new Set();
 			for (const cid of collectionIDs) {
 				if (!memberOf.has(cid)) continue;
 				const collection = Zotero.Collections.get(cid);
-				if (collection) this.collectTags(collection, wanted);
+				if (collection && !collection.deleted) this.collectTags(collection, wanted);
 			}
 			if (!wanted.size) return [];
 			// 大小写敏感；已存在的标签完全跳过，绝不调用 addTag
