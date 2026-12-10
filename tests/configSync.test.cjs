@@ -34,6 +34,7 @@ function device(notes, libraryID = 1, groupLibraryID = 9) {
 			getLibraryIDFromGroupID: id => id === 123 ? groupLibraryID : false
 		},
 		Search, Item: Note,
+		Tags: { getID: () => 9 },
 		Items: {
 			getAsync: async id => notes.get(id),
 			get: id => notes.get(id),
@@ -158,4 +159,24 @@ test("config-note notifier bursts are coalesced and unrelated notes are ignored"
 	assert.equal(f.timers.filter(t => t.active).length, 1);
 	await f.runTimers();
 	assert.equal(f.metrics.searches, 1);
+});
+
+test("a second config note triggers duplicate detection instead of being ignored", async () => {
+ const notes = new Map(), f = device(notes);
+ f.ct.saveRules(rules(1)); await f.ct.enableSync(() => true);
+ f.resetMetrics();
+ const duplicate = new (notes.get(100).constructor)();
+ duplicate.id=101; duplicate.key="DUPLICATE"; duplicate.tag="Collection Tag · Configuration";
+ notes.set(101,duplicate);
+ f.ct.notify("add","item",[101],{});
+ assert.equal(f.timers.filter(t=>t.active).length,1);
+ await f.runTimers();
+ assert.equal(f.metrics.searches,1);
+ await assert.rejects(f.ct.refreshSync(),/多条配置笔记/);
+});
+test("config marker change schedules refresh even for a different note", async () => {
+ const notes=new Map(), f=device(notes);
+ f.ct.saveRules(rules(1)); await f.ct.enableSync(()=>true);
+ f.ct.notify("add","item-tag",["101-9"],{"101-9":{tag:"Collection Tag · Configuration"}});
+ assert.equal(f.timers.filter(t=>t.active).length,1);
 });
