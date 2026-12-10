@@ -24,7 +24,7 @@ jobs:
         run: node --test tests/*.test.cjs
       - name: Run pinned source-to-source performance benchmark
         run: |
-          git show c54a0a6a6c1486bb4a255e22dcee83d48d0a4374:content/collectionTag.js > /tmp/collectionTag-v1.2.1.js
+          curl -fsSL https://raw.githubusercontent.com/informalgit/zotero-collection-tag/c54a0a6a6c1486bb4a255e22dcee83d48d0a4374/content/collectionTag.js -o /tmp/collectionTag-v1.2.1.js
           curl -fsSL https://raw.githubusercontent.com/zotero/zotero/8d0b6eaea9346da6b3cd0b55e81f18b9ce62f1bc/chrome/content/zotero/xpcom/data/item.js -o /tmp/zotero-item.js
           node benchmarks/perf.cjs /tmp/collectionTag-v1.2.1.js /tmp/zotero-item.js
       - name: Validate build script
