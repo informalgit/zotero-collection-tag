@@ -416,7 +416,10 @@
 		/* 串行化：上一个 flush 没跑完时，新事件只排队，不再开一条写入链 */
 		flush(onProgress) {
 			const run = this._flushing.then(async () => {
-				await this._syncChain;
+				// A debounced config-note/group change must be applied before queued
+				// item events are evaluated, otherwise a flush could use stale rules.
+				if (this._syncTimer !== null) await this.refreshSync();
+				else await this._syncChain;
 				return this._runFlush(onProgress);
 			});
 			this._flushing = run.catch(e => Zotero.logError(e));
