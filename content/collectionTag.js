@@ -496,13 +496,14 @@
 						// Recheck membership/rules inside the transaction; only write names
 						// whose tag definitions were verified before any item was changed.
 						const plannedSet = new Set(planned);
-						const tags = this.tagsFor(item, collectionIDs).filter(name => plannedSet.has(name));
+						const existingTags = item.getTags();
+						const tags = this.tagsFor(item, collectionIDs, existingTags).filter(name => plannedSet.has(name));
 						if (!tags.length) continue;
 						changedItems.push(item);
 						// One immutable tag-array update replaces N addTag() calls. Existing
 						// tag objects/types are retained exactly; only absent names are added.
 						item.setTags([
-							...item.getTags(),
+							...existingTags,
 							...tags.map(tag => ({ tag, type: 0 }))
 						]);
 						await item.save();
@@ -588,9 +589,9 @@
 			}
 			if (!candidates.length) return [];
 
-			let items;
 			try {
-				items = await Zotero.Items.getAsync(candidates.map(x => x.itemID));
+				// getAsync populates Zotero's object cache; subsequent get() calls are O(1).
+				await Zotero.Items.getAsync(candidates.map(x => x.itemID));
 			}
 			catch (e) {
 				// Preserve per-item error isolation if Zotero's batched primary-data load fails.
@@ -609,28 +610,29 @@
 				return writes;
 			}
 
-			const byID = new Map(items.map(item => [item.id, item]));
-			const eligible = [];
+			let eligibleCount = 0;
 			for (const candidate of candidates) {
-				const item = byID.get(candidate.itemID);
+				const item = Zotero.Items.get(candidate.itemID);
 				if (!item) continue;
 				try {
 					// Attachments and notes are not valid collection-tag targets.
 					if (!item.isTopLevelItem()) continue;
 					const library = Zotero.Libraries.get(item.libraryID);
 					if (!library || !library.editable) continue;
-					eligible.push({ ...candidate, item });
+					candidate.item = item;
+					candidates[eligibleCount++] = candidate;
 				}
 				catch (e) {
 					result.failed++;
 					Zotero.logError(e);
 				}
 			}
-			if (!eligible.length) return [];
+			candidates.length = eligibleCount;
+			if (!candidates.length) return [];
 
-			const failures = await this.loadRequiredData(eligible.map(x => x.item));
-			const writes = [];
-			for (const entry of eligible) {
+			const failures = await this.loadRequiredData(candidates.map(x => x.item));
+			let writeCount = 0;
+			for (const entry of candidates) {
 				if (failures.has(entry.itemID)) {
 					result.failed++;
 					continue;
@@ -638,7 +640,7 @@
 				try {
 					// This is only an early filter; writeChunk rechecks inside its transaction.
 					if (this.tagsFor(entry.item, entry.collectionIDs).length) {
-						writes.push({ item: entry.item, collectionIDs: entry.collectionIDs });
+						candidates[writeCount++] = { item: entry.item, collectionIDs: entry.collectionIDs };
 					}
 				}
 				catch (e) {
@@ -646,7 +648,8 @@
 					Zotero.logError(e);
 				}
 			}
-			return writes;
+			candidates.length = writeCount;
+			return candidates;
 		},
 
 		/* 单条兼容入口；批处理正常路径使用 prepareBatch。 */
@@ -663,7 +666,7 @@
 		},
 
 		/* 同步计算：条目当前仍属于 collectionIDs 中的分类时，沿祖先链收集要补的标签 */
-		tagsFor(item, collectionIDs) {
+		tagsFor(item, collectionIDs, existingTags) {
 			if (item.deleted || !item.isTopLevelItem()) return [];
 			const memberOf = new Set(item.getCollections());
 			const wanted = new Set();
@@ -675,7 +678,7 @@
 			if (!wanted.size) return [];
 			// 大小写敏感；已存在的标签完全跳过，绝不调用 addTag
 			// （addTag 在同名不同 type 时会覆盖已有标签的 type）
-			const existing = new Set(item.getTags().map(t => t.tag));
+			const existing = new Set((existingTags || item.getTags()).map(t => t.tag));
 			return [...wanted].filter(name => !existing.has(name));
 		},
 
