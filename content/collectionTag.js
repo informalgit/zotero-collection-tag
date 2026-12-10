@@ -270,7 +270,7 @@
 			const next = JSON.stringify(rules);
 			// Avoid preference writes and index rebuilds when a notifier fires but the
 			// remote payload is unchanged. A valid remote payload also clears the UI warning.
-			if (before !== next) this.saveRules(rules);
+			if (before !== next || this._corruptBackup !== null) this.saveRules(rules);
 			else this._corruptBackup = null;
 			this._syncNoteKey = note.key;
 			this._syncUnresolved = unresolved;
@@ -413,13 +413,24 @@
 			this._queue.get(itemID).add(collectionID);
 		},
 
+		/* Wait until both the serialized sync chain and any debounced refresh are drained. */
+		async waitForSync() {
+			while (!this._shuttingDown) {
+				if (this._syncTimer !== null) {
+					await this.refreshSync();
+					continue;
+				}
+				const pending = this._syncChain;
+				await pending;
+				if (pending === this._syncChain && this._syncTimer === null) return;
+			}
+		},
+
 		/* 串行化：上一个 flush 没跑完时，新事件只排队，不再开一条写入链 */
 		flush(onProgress) {
 			const run = this._flushing.then(async () => {
-				// A debounced config-note/group change must be applied before queued
-				// item events are evaluated, otherwise a flush could use stale rules.
-				if (this._syncTimer !== null) await this.refreshSync();
-				else await this._syncChain;
+				// Do not evaluate a batch against rules while a config refresh is pending.
+				await this.waitForSync();
 				return this._runFlush(onProgress);
 			});
 			this._flushing = run.catch(e => Zotero.logError(e));
@@ -706,7 +717,7 @@
 					try {
 						const collectionID = Zotero.Collections.getIDFromLibraryAndKey(libraryID, rule.collectionKey);
 						const collection = collectionID && Zotero.Collections.get(collectionID);
-						if (!collection) continue;
+						if (!collection || collection.deleted) continue;
 						targetCollectionIDs.add(collection.id);
 						if (rule.includeSubcollections) {
 							for (const child of collection.getDescendents(false, "collection", false)) {
