@@ -20,8 +20,13 @@
 	let statusEl = null;
 
 	let collections = [];   // [{ id, key, name, parentID, libraryID, label }]
+	let collectionsByRef = new Map();
+	let pathLabelCache = new Map();
 	let editableLibraries = [];
 	let suggestions = [];   // 库中 type 0 标签 ∪ 所有规则行已配置的标签名
+	let suggestionsLoaded = false;
+	let suggestionsPromise = null;
+	let suggestionsLoadToken = 0;
 	let rows = [];
 	let dirty = false;
 	let leaveConfirmed = false;
@@ -54,20 +59,33 @@
 	/* ---------- 数据 ---------- */
 
 	function pathLabel(col, library) {
-		const parts = [];
-		let c = col;
+		const cached = pathLabelCache.get(col.id);
+		if (cached !== undefined) return cached;
+		const chain = [];
+		let current = col;
 		let guard = 0;
-		while (c && guard++ < 100) {
-			parts.unshift(c.name);
-			c = c.parentID ? Zotero.Collections.get(c.parentID) : null;
+		while (current && !pathLabelCache.has(current.id) && guard++ < 100) {
+			chain.push(current);
+			current = current.parentID ? Zotero.Collections.get(current.parentID) : null;
 		}
-		const label = parts.join(" › ");
-		return library.isGroup ? "[" + library.name + "] " + label : label;
+		let prefix = current ? (pathLabelCache.get(current.id) || "") : (library.isGroup ? "[" + library.name + "]" : "");
+		while (chain.length) {
+			const entry = chain.pop();
+			prefix = prefix ? prefix + " › " + entry.name : entry.name;
+			pathLabelCache.set(entry.id, prefix);
+		}
+		return pathLabelCache.get(col.id) || col.name;
 	}
 
 	async function loadData() {
 		collections = [];
+		collectionsByRef = new Map();
+		pathLabelCache = new Map();
 		editableLibraries = [];
+		suggestions = [];
+		suggestionsLoaded = false;
+		suggestionsPromise = null;
+		suggestionsLoadToken++;
 		const libraries = Zotero.Libraries.getAll() || [];
 		for (const library of libraries) {
 			if (!library.editable) continue;
@@ -81,32 +99,49 @@
 				Zotero.logError(e);
 			}
 			for (const col of cols) {
-				collections.push({
+				const entry = {
 					id: col.id,
 					key: col.key,
 					name: col.name,
 					parentID: col.parentID || 0,
 					libraryID: library.id,
 					label: pathLabel(col, library)
-				});
+				};
+				collections.push(entry);
+				collectionsByRef.set(library.id + "/" + col.key, entry);
 			}
 		}
 		collections.sort((a, b) => a.label.localeCompare(b.label));
+	}
 
-		const names = new Set();
-		for (const library of editableLibraries) {
-			try {
-				const tags = await Zotero.Tags.getAll(library.id, [0]);
-				for (const t of tags) names.add(t.tag);
+	// Load the full tag vocabulary only when the user opens a tag picker.
+	// This keeps settings-pane startup independent of library tag count.
+	async function ensureSuggestions() {
+		if (suggestionsLoaded) return;
+		if (suggestionsPromise) return suggestionsPromise;
+		const token = suggestionsLoadToken;
+		suggestionsPromise = (async () => {
+			const names = new Set();
+			for (const library of editableLibraries) {
+				try {
+					const tags = await Zotero.Tags.getAll(library.id, [0]);
+					for (const t of tags) names.add(t.tag);
+				}
+				catch (e) {
+					Zotero.logError(e);
+				}
 			}
-			catch (e) {
-				Zotero.logError(e);
+			for (const rule of CT.getRules()) {
+				for (const name of rule.tags) names.add(name);
 			}
-		}
-		for (const rule of CT.getRules()) {
-			for (const name of rule.tags) names.add(name);
-		}
-		suggestions = [...names].sort((a, b) => a.localeCompare(b));
+			if (token === suggestionsLoadToken) {
+				suggestions = [...names].sort((a, b) => a.localeCompare(b));
+				suggestionsLoaded = true;
+			}
+		})().finally(() => {
+			if (token === suggestionsLoadToken) suggestionsPromise = null;
+		});
+		return suggestionsPromise;
 	}
 
 	function newEmptyRow() {
@@ -184,8 +219,27 @@
 	}
 
 	function renderSuggestions(row, query) {
+		if (!suggestionsLoaded) {
+			row._list.textContent = "正在加载标签…";
+			row._list.hidden = false;
+			ensureSuggestions().then(() => {
+				if (row._list.isConnected && document.activeElement === row._input) {
+					renderSuggestions(row, row._input.value);
+				}
+			}).catch(e => {
+				Zotero.logError(e);
+				if (row._list.isConnected) row._list.hidden = true;
+			});
+			return;
+		}
 		const q = String(query || "").trim().toLowerCase();
-		const matches = suggestions.filter(s => !q || s.toLowerCase().includes(q)).slice(0, 50);
+		const matches = [];
+		for (const name of suggestions) {
+			if (!q || name.toLowerCase().includes(q)) {
+				matches.push(name);
+				if (matches.length === 50) break;
+			}
+		}
 		row._list.textContent = "";
 		if (!matches.length) {
 			row._list.hidden = true;
@@ -235,7 +289,7 @@
 			chips.textContent = "";
 			if (!row.collections.length) chips.appendChild(h("span", { class: "ct-empty", text: "未选择分类" }));
 			for (const ref of row.collections) {
-				const found = collections.find(c => selectedKey(c) === collectionRefKey(ref));
+				const found = collectionsByRef.get(collectionRefKey(ref));
 				const label = found ? found.label : "⚠ 不可用的分类（" + ref.collectionKey + "）";
 				const sub = h("input", { type: "checkbox" });
 				sub.checked = !!ref.includeSubcollections;
