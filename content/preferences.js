@@ -29,6 +29,9 @@
 	let rootObserver = null;
 	let guards = null;
 	let initGeneration = 0;
+	let loadedRules = "";
+	let syncBtn = null;
+	let busy = false;
 
 	function h(tag, props, children) {
 		const el = document.createElementNS(XHTML, tag);
@@ -107,26 +110,29 @@
 	}
 
 	function newEmptyRow() {
-		return {
-			libraryID: null,
-			collectionKey: "",
-			includeSubcollections: false,
-			tags: [],
-			error: ""
-		};
+		return { collections: [], includeSubcollections: false, tags: [], error: "" };
+	}
+
+	function collectionRefKey(c) {
+		return c.libraryID + "/" + c.collectionKey;
 	}
 
 	function rowsFromRules() {
-		const rows = CT.getRules().map(r => ({
-			libraryID: r.libraryID,
-			collectionKey: r.collectionKey,
-			includeSubcollections: !!r.includeSubcollections,
-			tags: [...r.tags],
-			error: ""
-		}));
-		// 没有任何规则时也先给一行，避免面板一打开看不到分类下拉
-		if (!rows.length) rows.push(newEmptyRow());
-		return rows;
+		const rules = CT.getRules();
+		loadedRules = JSON.stringify(rules);
+		// 按相同标签集合、相同子分类选项合并展示；底层仍兼容 v1 的单分类规则。
+		const groups = new Map();
+		for (const rule of rules) {
+			const key = JSON.stringify([!!rule.includeSubcollections, [...rule.tags].sort()]);
+			if (!groups.has(key)) {
+				groups.set(key, { collections: [], includeSubcollections: !!rule.includeSubcollections,
+					tags: [...rule.tags], error: "" });
+			}
+			groups.get(key).collections.push({ libraryID: rule.libraryID, collectionKey: rule.collectionKey });
+		}
+		const result = [...groups.values()];
+		if (!result.length) result.push(newEmptyRow());
+		return result;
 	}
 
 	/* ---------- 渲染 ---------- */
@@ -212,72 +218,53 @@
 		row._errorEl.hidden = !row.error;
 	}
 
-	/* 分类下拉：直接用 Zotero 原生实现。
-	 *  - XUL <menulist> + <menupopup>（Zotero 自己的设置面板就是这么用的，弹层一定能开）
-	 *  - Zotero.Utilities.Internal.createMenuForTarget() 负责建树：原生图标、子菜单、当前项打勾
-	 * 不用 HTML <select>，因为它的弹层在 Zotero 的 chrome 设置面板里打不开。
-	 * 菜单在 popupshowing 时才建，避免规则多时每行都生成整棵分类树。 */
+	/* 保留 Zotero 原生树形弹出菜单，但已选分类由独立 chips 展示，
+	 * 不依赖嵌套 XUL menuitem 的 selectedItem/label 状态。 */
 	function renderCollectionDropdown(row) {
 		const menulist = document.createXULElement("menulist");
 		menulist.setAttribute("class", "ct-menulist");
+		menulist.setAttribute("label", "添加分类…");
 		const popup = document.createXULElement("menupopup");
 		menulist.appendChild(popup);
+		const chips = h("div", { class: "ct-chips ct-collection-chips" });
+		const selectedKey = c => collectionRefKey({ libraryID: c.libraryID, collectionKey: c.key });
 
-		function labelOf(collection) {
-			const found = collections.find(c => c.id === collection.id);
-			return found ? found.label : collection.name;
-		}
-
-		function updateLabel() {
-			if (row.collectionKey) {
-				const cur = collections.find(
-					c => c.libraryID === row.libraryID && c.key === row.collectionKey
-				);
-				// 分类已被删除：保留规则并标记为失效，不自动删除
-				menulist.setAttribute(
-					"label",
-					cur ? cur.label : "⚠ 已删除的分类（" + row.collectionKey + "）"
-				);
+		function renderSelected() {
+			chips.textContent = "";
+			if (!row.collections.length) chips.appendChild(h("span", { class: "ct-empty", text: "未选择分类" }));
+			for (const ref of row.collections) {
+				const found = collections.find(c => selectedKey(c) === collectionRefKey(ref));
+				const label = found ? found.label : "⚠ 不可用的分类（" + ref.collectionKey + "）";
+				chips.appendChild(h("span", { class: "ct-chip", title: label }, [
+					h("span", { text: label }),
+					h("button", { type: "button", class: "ct-chip-x", title: "移除分类", text: "×",
+						onclick: () => {
+							row.collections = row.collections.filter(c => collectionRefKey(c) !== collectionRefKey(ref));
+							row.error = "";
+							renderSelected();
+							updateRowError(row);
+							setDirty(true);
+						} })
+				]));
 			}
-			else {
-				menulist.setAttribute("label", "选择分类…");
-			}
+			menulist.setAttribute("label", "添加分类…");
 		}
 
 		function onPicked(event, collection) {
-			row.libraryID = collection.libraryID;
-			row.collectionKey = collection.key;
-			row.error = "";
-			updateRowError(row);
-			setDirty(true);
-			// 只让新选中的项带勾；createMenuForTarget 是按渲染时的状态打勾的
-			for (const item of popup.querySelectorAll("[checked]")) {
-				if (item === menulist.selectedItem) continue;
-				item.removeAttribute("checked");
-				item.removeAttribute("type");
+			const key = selectedKey(collection);
+			if (!row.collections.some(c => collectionRefKey(c) === key)) {
+				row.collections.push({ libraryID: collection.libraryID, collectionKey: collection.key });
+				row.error = "";
+				renderSelected();
+				updateRowError(row);
+				setDirty(true);
 			}
-			const item = menulist.selectedItem;
-			if (item) {
-				item.setAttribute("type", "checkbox");
-				item.setAttribute("checked", "true");
-				// 选中后把显示文字换成完整路径，避免同名分类分不清
-				item.setAttribute("label", labelOf(collection));
-			}
+			// 原生 menulist 在 command 后也可能改变 label；独立 chips 不受影响。
+			setTimeout(() => menulist.setAttribute("label", "添加分类…"), 0);
 		}
 
 		function buildItems() {
-			// 当前选中项的 treeViewID，交给 createMenuForTarget 打勾
-			let currentTreeViewID = null;
-			if (row.collectionKey) {
-				const cur = collections.find(
-					c => c.libraryID === row.libraryID && c.key === row.collectionKey
-				);
-				if (cur) {
-					const obj = Zotero.Collections.get(cur.id);
-					if (obj) currentTreeViewID = obj.treeViewID;
-				}
-			}
-
+			popup.textContent = "";
 			for (const library of editableLibraries) {
 				if (editableLibraries.length > 1) {
 					const header = document.createXULElement("menuitem");
@@ -285,21 +272,10 @@
 					header.setAttribute("disabled", "true");
 					popup.appendChild(header);
 				}
-				let topLevel = [];
-				try {
-					// 不传 recursive：只取顶层，子分类由 createMenuForTarget 自己递归成子菜单
-					topLevel = Zotero.Collections.getByLibrary(library.id) || [];
-				}
-				catch (e) {
-					Zotero.logError(e);
-				}
-				for (const col of topLevel) {
-					Zotero.Utilities.Internal.createMenuForTarget(
-						col, popup, currentTreeViewID, onPicked, null
-					);
+				for (const col of Zotero.Collections.getByLibrary(library.id) || []) {
+					Zotero.Utilities.Internal.createMenuForTarget(col, popup, null, onPicked, null);
 				}
 			}
-
 			if (!popup.childNodes.length) {
 				const empty = document.createXULElement("menuitem");
 				empty.setAttribute("label", "没有分类");
@@ -307,16 +283,14 @@
 				popup.appendChild(empty);
 			}
 		}
-
 		let built = false;
 		popup.addEventListener("popupshowing", () => {
 			if (built) return;
 			built = true;
 			buildItems();
 		});
-		updateLabel();
-
-		return h("div", { class: "ct-dd" }, [menulist]);
+		renderSelected();
+		return h("div", { class: "ct-dd" }, [chips, menulist]);
 	}
 
 	function renderRow(row) {
@@ -372,6 +346,7 @@
 			class: "ct-remove",
 			text: "删除",
 			onclick: () => {
+				if (busy) return;
 				rows = rows.filter(r => r !== row);
 				renderRows();
 				setDirty(true);
@@ -411,18 +386,21 @@
 
 	/* ---------- 保存 / 放弃 / 补打 ---------- */
 
-	function save() {
+	async function save() {
+		if (busy) return;
 		let ok = true;
 		const seen = new Set();
 		for (const row of rows) {
 			const errors = [];
-			if (!row.collectionKey) errors.push("请选择分类");
-			if (!(Number(row.libraryID) > 0) && row.collectionKey) errors.push("库信息缺失");
+			if (!row.collections.length) errors.push("请选择至少一个分类");
 			if (!row.tags.length) errors.push("请至少添加一个标签");
-			const key = row.libraryID + "/" + row.collectionKey;
-			if (row.collectionKey && seen.has(key)) errors.push("同一分类只能有一条规则");
-			seen.add(key);
-			row.error = errors.join("；");
+			for (const c of row.collections) {
+				const key = collectionRefKey(c);
+				if (!(Number(c.libraryID) > 0) || !c.collectionKey) errors.push("分类信息缺失");
+				if (seen.has(key)) errors.push("同一分类只能出现在一条规则中");
+				seen.add(key);
+			}
+			row.error = [...new Set(errors)].join("；");
 			if (errors.length) ok = false;
 		}
 		for (const row of rows) updateRowError(row);
@@ -430,26 +408,56 @@
 			flash("有错误，未保存");
 			return;
 		}
+		busy = true;
 		try {
-			CT.saveRules(rows.map(r => ({
-				libraryID: r.libraryID,
-				collectionKey: r.collectionKey,
+			await CT.saveConfiguredRules(rows.flatMap(r => r.collections.map(c => ({
+				libraryID: c.libraryID,
+				collectionKey: c.collectionKey,
 				includeSubcollections: !!r.includeSubcollections,
 				tags: [...r.tags]
-			})));
+			}))), loadedRules);
+			rows = rowsFromRules();
+			renderRows();
+			setDirty(false);
+			flash(CT.syncEnabled() ? "已保存，等待 Zotero 数据同步" : "已保存");
 		}
 		catch (e) {
 			Zotero.logError(e);
-			flash("保存失败，详见错误控制台");
-			return;
+			setStatus("保存失败：" + e.message);
 		}
-		rows = rowsFromRules();
-		renderRows();
-		setDirty(false);
-		flash("已保存");
+		finally { busy = false; }
+	}
+
+	function updateSyncButton() {
+		if (syncBtn) syncBtn.textContent = CT.syncEnabled() ? "关闭配置同步" : "启用配置同步";
+	}
+
+	async function toggleSync() {
+		if (busy) return;
+		if (dirty) { flash("请先保存或放弃改动"); return; }
+		busy = true;
+		syncBtn.disabled = true;
+		try {
+			if (CT.syncEnabled()) {
+				if (!window.confirm("关闭本设备的配置同步？云端配置笔记和本地规则会保留。")) return;
+				await CT.disableSync();
+			}
+			else {
+				if (!window.confirm("请先完成 Zotero 数据同步。启用后个人库中会保存专用配置笔记；若已有云端配置，将以其为准并备份本地规则。仅在首台设备确认没有云端配置后创建。继续？")) return;
+				await CT.enableSync(() => window.confirm("本设备尚未找到配置笔记。确认这是首台设备，且已完成 Zotero 同步？若其他设备已启用，请取消并先同步。"));
+			}
+			rows = rowsFromRules();
+			renderRows();
+			setDirty(false);
+			updateSyncButton();
+			flash(CT.syncEnabled() ? "已启用；请运行 Zotero 数据同步" : "本设备已关闭配置同步");
+		}
+		catch (e) { Zotero.logError(e); setStatus("同步操作失败：" + e.message); }
+		finally { busy = false; syncBtn.disabled = false; }
 	}
 
 	function discard() {
+		if (busy) return;
 		if (dirty && !window.confirm("放弃未保存的改动？")) return;
 		rows = rowsFromRules();
 		renderRows();
@@ -457,6 +465,7 @@
 	}
 
 	async function applyExisting() {
+		if (busy) return;
 		if (dirty) {
 			flash("请先保存或放弃改动");
 			return;
@@ -466,6 +475,7 @@
 			"条目较多时可能需要一些时间，期间请勿关闭 Zotero。继续吗？"
 		);
 		if (!confirmed) return;
+		busy = true;
 		applyBtn.disabled = true;
 		setStatus("正在补打标签…");
 		try {
@@ -486,6 +496,7 @@
 		}
 		finally {
 			applyBtn.disabled = false;
+			busy = false;
 		}
 	}
 
@@ -560,6 +571,7 @@
 			text: "添加规则",
 			disabled: true,
 			onclick: () => {
+				if (busy) return;
 				rows.push(newEmptyRow());
 				renderRows();
 				setDirty(true);
@@ -573,6 +585,8 @@
 			onclick: applyExisting
 		});
 		const saveBtn = h("button", { type: "button", text: "保存", onclick: save, disabled: true });
+		syncBtn = h("button", { type: "button", onclick: toggleSync, disabled: true });
+		updateSyncButton();
 
 		const parts = [
 			h("div", { class: "ct-head" }, [
@@ -591,6 +605,7 @@
 		parts.push(h("div", { class: "ct-actions" }, [
 			addBtn,
 			applyBtn,
+			syncBtn,
 			h("span", { class: "ct-spacer" }),
 			statusEl,
 			discardBtn,
@@ -599,6 +614,7 @@
 		root.appendChild(h("div", { class: "ct-pane" }, parts));
 
 		try {
+			await CT.refreshSync().catch(e => { Zotero.logError(e); setStatus("同步配置读取失败：" + e.message); });
 			await loadData();
 		}
 		catch (e) {
@@ -612,6 +628,17 @@
 		addBtn.disabled = false;
 		applyBtn.disabled = false;
 		saveBtn.disabled = false;
+		syncBtn.disabled = false;
+		// 有远端更新时不覆盖未保存的草稿；下次保存会检测版本冲突。
+		const onRulesChanged = () => {
+			if (generation !== initGeneration || !root.isConnected) return;
+			if (busy || dirty) { setStatus("配置已变化；如保存提示冲突，请放弃改动后重试"); return; }
+			rows = rowsFromRules();
+			renderRows();
+			setDirty(false);
+			setStatus("已接收同步配置");
+		};
+		CT.onRulesChanged = onRulesChanged;
 	}
 
 	function waitForRoot() {
