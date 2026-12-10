@@ -6,11 +6,14 @@ const { runInNewContext } = require("node:vm");
 const source = readFileSync(join(__dirname, "../content/collectionTag.js"), "utf8");
 function device(notes, libraryID = 1, groupLibraryID = 9) {
 	const prefs = new Map();
+	const metrics = { searches: 0, noteLoads: 0, prefWrites: 0, reloads: 0 };
+	const timers = [];
+	let nextTimerID = 1;
 	class Note {
-		constructor() { this.key = "CONFIG01"; this.id = 100; this.deleted = false; }
+		constructor() { this.key = "CONFIG01"; this.id = 100; this.deleted = false; this.libraryID = libraryID; }
 		isNote() { return true; }
 		isTopLevelItem() { return true; }
-		async loadAllData() {}
+		async loadAllData() { metrics.noteLoads++; }
 		getNote() { return this.html; }
 		setNote(html) { this.html = html; }
 		addTag(tag) { this.tag = tag; }
@@ -18,21 +21,34 @@ function device(notes, libraryID = 1, groupLibraryID = 9) {
 	}
 	class Search {
 		addCondition() {}
-		async search() { return [...notes.keys()]; }
+		async search() { metrics.searches++; return [...notes.keys()]; }
 	}
 	const Zotero = {
-		Prefs: { get: k => prefs.get(k), set: (k,v) => prefs.set(k,v) },
+		Prefs: { get: k => prefs.get(k), set: (k,v) => { metrics.prefWrites++; prefs.set(k,v); } },
 		Libraries: { userLibraryID: libraryID },
 		Groups: {
 			getGroupIDFromLibraryID: id => { if (id !== groupLibraryID) throw Error("unknown group"); return 123; },
 			getLibraryIDFromGroupID: id => id === 123 ? groupLibraryID : false
 		},
 		Search, Item: Note,
-		Items: { getAsync: async id => notes.get(id), get: id => notes.get(id) },
+		Items: {
+			getAsync: async id => notes.get(id),
+			get: id => notes.get(id),
+			getLibraryAndKeyFromID: id => {
+				const note = notes.get(id);
+				return note ? { libraryID: note.libraryID, key: note.key } : false;
+			}
+		},
 		logError() {}
 	};
-	runInNewContext(source, { Zotero, setTimeout });
-	return { ct: Zotero.CollectionTag, prefs };
+	const setTimer = (fn, delay) => { const id = nextTimerID++; timers.push({ id, fn, delay, active: true }); return id; };
+	const clearTimer = id => { const timer = timers.find(t => t.id === id); if (timer) timer.active = false; };
+	runInNewContext(source, { Zotero, setTimeout: setTimer, clearTimeout: clearTimer });
+	return {
+		ct: Zotero.CollectionTag, prefs, metrics, timers,
+		resetMetrics() { for (const key of Object.keys(metrics)) metrics[key] = 0; },
+		async runTimers() { for (const timer of timers.filter(t => t.active)) { timer.active = false; timer.fn(); } await Zotero.CollectionTag._syncChain; }
+	};
 }
 const rules = (libraryID, key = "COLLECT1", tags = ["拓扑", "QAH"]) =>
 	[{ libraryID, collectionKey: key, includeSubcollections: true, tags }];
@@ -108,4 +124,35 @@ test("declining first-device creation preserves local data", async () => {
 	assert.equal(notes.size,0);
 	assert.equal(a.ct.syncEnabled(),false);
 	assert.deepEqual(plain(a.ct.getRules()),rules(1));
+});
+
+
+test("unchanged remote payload does not rewrite prefs or rebuild rule indexes", async () => {
+	const notes = new Map(), f = device(notes);
+	f.ct.saveRules(rules(1));
+	await f.ct.enableSync(() => true);
+	f.resetMetrics();
+	const originalReload = f.ct.reloadRules.bind(f.ct);
+	f.ct.reloadRules = (...args) => { f.metrics.reloads++; return originalReload(...args); };
+	await f.ct.refreshSync();
+	assert.equal(f.metrics.searches, 1);
+	assert.equal(f.metrics.noteLoads, 1);
+	assert.equal(f.metrics.prefWrites, 0);
+	assert.equal(f.metrics.reloads, 0);
+});
+
+test("config-note notifier bursts are coalesced and unrelated notes are ignored", async () => {
+	const notes = new Map(), f = device(notes);
+	f.ct.saveRules(rules(1));
+	await f.ct.enableSync(() => true);
+	f.resetMetrics();
+	const unrelated = new (notes.get(100).constructor)();
+	unrelated.id = 101; unrelated.key = "UNRELATED"; unrelated.libraryID = 1;
+	notes.set(101, unrelated);
+	f.ct.notify("modify", "item", [101], {});
+	assert.equal(f.timers.filter(t => t.active).length, 0);
+	for (let i = 0; i < 20; i++) f.ct.notify("modify", "item", [100], {});
+	assert.equal(f.timers.filter(t => t.active).length, 1);
+	await f.runTimers();
+	assert.equal(f.metrics.searches, 1);
 });
