@@ -1,8 +1,8 @@
 {
 	"manifest_version": 2,
 	"name": "Collection Tag",
-	"version": "1.1.4",
-	"description": "条目被加入指定分类时，自动打上该分类配置的一组标签",
+	"version": "1.2.0",
+	"description": "条目加入指定分类时自动打标签；支持多分类规则与可选 Zotero 配置同步",
 	"applications": {
 		"zotero": {
 			"id": "collection-tag@local",

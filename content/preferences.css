@@ -154,3 +154,19 @@
 .ct-status {
 	opacity: 0.8;
 }
+
+.ct-collection-chips {
+	margin-bottom: 4px;
+	min-width: 0;
+}
+.ct-collection-chips .ct-chip {
+	max-width: 100%;
+	box-sizing: border-box;
+	overflow-wrap: anywhere;
+}
+.ct-collection-chips .ct-chip > span {
+	min-width: 0;
+}
+.ct-actions {
+	flex-wrap: wrap;
+}
