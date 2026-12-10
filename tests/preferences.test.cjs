@@ -48,7 +48,7 @@ test("settings initialization defers tag vocabulary loading until the picker is 
 		logError(error) { throw error; }
 	};
 	const CT = { getRules: () => [{ tags: ["configured"] }] };
-	const api = new Function("Zotero", "CT", \`
+	const api = new Function("Zotero", "CT", `
 		let collections = [];
 		let collectionsByRef = new Map();
 		let pathLabelCache = new Map();
@@ -57,13 +57,13 @@ test("settings initialization defers tag vocabulary loading until the picker is 
 		let suggestionsLoaded = false;
 		let suggestionsPromise = null;
 		let suggestionsLoadToken = 0;
-		\${code}
+		${code}
 		return {
 			loadData, ensureSuggestions,
 			get suggestions() { return suggestions; },
 			get suggestionsLoaded() { return suggestionsLoaded; }
 		};
-	\`)(Zotero, CT);
+	`)(Zotero, CT);
 
 	await api.loadData();
 	assert.equal(tagQueries, 0, "opening the pane must not load every library tag");
@@ -88,11 +88,11 @@ test("memoized collection paths preserve group-library labels", () => {
 	]);
 	let lookups = 0;
 	const Zotero = { Collections: { get: id => { lookups++; return collectionMap.get(id); } } };
-	const pathLabel = new Function("Zotero", \`
+	const pathLabel = new Function("Zotero", `
 		const pathLabelCache = new Map();
-		\${code}
+		${code}
 		return pathLabel;
-	\`)(Zotero);
+	`)(Zotero);
 	const library = { isGroup: true, name: "Research Group" };
 	assert.equal(pathLabel(collectionMap.get(2), library), "[Research Group] Root › Child");
 	assert.equal(pathLabel(collectionMap.get(3), library), "[Research Group] Root › Sibling");
