@@ -24,6 +24,7 @@ function fixture() {
 		},
 		Libraries: { get: () => ({ editable: true }) },
 		Items: {
+			get: id => items.get(id),
 			async getAsync(ids) {
 				metrics.getAsyncCalls++;
 				if (Array.isArray(ids)) return ids.map(id => items.get(id)).filter(Boolean);
