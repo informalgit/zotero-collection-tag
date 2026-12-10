@@ -8,16 +8,33 @@ const source = readFileSync(join(__dirname, "../content/collectionTag.js"), "utf
 
 function fixture() {
 	const collection = { id: 1, key: "COLLECT1", libraryID: 1 };
+	const unrelatedCollection = { id: 2, key: "COLLECT2", libraryID: 1 };
+	const collections = new Map([[1, collection], [2, unrelatedCollection]]);
 	const items = new Map();
 	const itemTags = new Map();
 	let storedTags = new Set(["unrelated"]);
 	const cachedTags = new Set(storedTags);
 	let rebuilds = 0;
+	const metrics = { getAsyncCalls: 0, bulkLoads: 0, loadedTypes: [], fullLoads: 0, setTagsCalls: 0, addTagCalls: 0 };
 	const prefs = new Map();
 	const Zotero = {
-		Collections: { get: () => collection },
+		Collections: {
+			get: id => collections.get(id),
+			getIDFromLibraryAndKey: (libraryID, key) => [...collections.values()].find(c => c.libraryID === libraryID && c.key === key)?.id || false
+		},
 		Libraries: { get: () => ({ editable: true }) },
-		Items: { getAsync: async id => items.get(id) },
+		Items: {
+			async getAsync(ids) {
+				metrics.getAsyncCalls++;
+				if (Array.isArray(ids)) return ids.map(id => items.get(id)).filter(Boolean);
+				return items.get(ids);
+			},
+			async loadDataTypes(objects, types) {
+				metrics.bulkLoads++;
+				metrics.loadedTypes.push([...types]);
+				for (const obj of objects) for (const type of types) obj._loaded[type] = true;
+			}
+		},
 		Prefs: { get: key => prefs.get(key), set: (key, value) => prefs.set(key, value) },
 		Tags: {
 			getID: name => cachedTags.has(name),
@@ -61,13 +78,17 @@ function fixture() {
 		const obj = {
 			id,
 			libraryID: 1,
+			_loaded: { collections: false, tags: false },
 			isTopLevelItem: () => true,
-			getCollections: () => [collection.id],
-			getTags: () => currentTags,
+			getCollections() { assert.ok(this._loaded.collections, "collections must be loaded"); return [collection.id]; },
+			getTags() { assert.ok(this._loaded.tags, "tags must be loaded"); return JSON.parse(JSON.stringify(currentTags)); },
+			setTags(tags) { metrics.setTagsCalls++; currentTags = JSON.parse(JSON.stringify(tags)); },
 			addTag(name, type) {
+				metrics.addTagCalls++;
 				currentTags = [...currentTags, { tag: name.normalize("NFC"), type }];
 			},
-			async loadAllData() { await this.reload(); },
+			async loadAllData() { metrics.fullLoads++; await this.reload(); },
+			async loadDataType(type) { this._loaded[type] = true; },
 			_clearChanged() {},
 			async reload() { currentTags = itemTags.get(id); },
 			async save() {
@@ -89,6 +110,7 @@ function fixture() {
 		itemTags,
 		cachedTags,
 		get rebuilds() { return rebuilds; },
+		metrics,
 		setRule(tag) {
 			plugin.saveRules([{ libraryID: 1, collectionKey: collection.key, tags: [tag] }]);
 		}
@@ -136,4 +158,35 @@ test("a rolled-back chunk leaves tag IDs intact and can be retried", async () =>
 	assert.equal(retry.failed, 0);
 	assert.equal(f.itemTags.get(1)[0].tag, "new tag");
 	assert.equal(f.itemTags.get(2)[0].tag, "new tag");
+});
+
+
+test("batch preparation skips unmatched events and bulk-loads only required data types", async () => {
+	const f = fixture();
+	f.setRule("automatic");
+	f.item(1);
+	f.item(2);
+	f.plugin.enqueue(3, 2); // no rule applies to this collection
+	const result = await f.plugin.flush();
+	assert.equal(result.updated, 2);
+	assert.equal(f.metrics.getAsyncCalls, 1, "matched items are fetched as one batch");
+	assert.equal(f.metrics.bulkLoads, 1, "required data is loaded once for the batch");
+	assert.deepEqual(f.metrics.loadedTypes, [["collections", "tags"]]);
+	assert.equal(f.metrics.fullLoads, 0, "loadAllData must never be used");
+});
+
+test("multiple new tags are applied with one setTags call and never overwrite existing tag types", async () => {
+	const f = fixture();
+	f.setRule("first");
+	f.plugin.saveRules([{ libraryID: 1, collectionKey: "COLLECT1", tags: ["first", "second", "third"] }]);
+	const original = [{ tag: "protected", type: 1 }, { tag: "first", type: 1 }];
+	const obj = f.item(10, original);
+	const result = await f.plugin.flush();
+	assert.equal(result.updated, 1);
+	assert.equal(f.metrics.setTagsCalls, 1);
+	assert.equal(f.metrics.addTagCalls, 0);
+	assert.deepEqual(f.itemTags.get(10), [
+		{ tag: "protected", type: 1 }, { tag: "first", type: 1 },
+		{ tag: "second", type: 0 }, { tag: "third", type: 0 }
+	]);
 });
