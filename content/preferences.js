@@ -19,9 +19,8 @@
 	let applyBtn = null;
 	let statusEl = null;
 
-	let collections = [];   // [{ id, key, name, parentID, libraryID, label }]
 	let collectionsByRef = new Map();
-	let pathLabelCache = new Map();
+	let pathLabelCache = null;
 	let editableLibraries = [];
 	let suggestions = [];   // 库中 type 0 标签 ∪ 所有规则行已配置的标签名
 	let suggestionsLoaded = false;
@@ -79,7 +78,6 @@
 	}
 
 	async function loadData() {
-		collections = [];
 		collectionsByRef = new Map();
 		pathLabelCache = new Map();
 		editableLibraries = [];
@@ -108,11 +106,13 @@
 					libraryID: library.id,
 					label: pathLabel(col, library)
 				};
-				collections.push(entry);
 				collectionsByRef.set(library.id + "/" + col.key, entry);
 			}
 		}
-		collections.sort((a, b) => a.label.localeCompare(b.label));
+		// Path labels are now materialized in the collection index; release the
+		// temporary ancestor cache instead of retaining another O(collections) map.
+		pathLabelCache.clear();
+		pathLabelCache = null;
 	}
 
 	// Load the full tag vocabulary only when the user opens a tag picker.
