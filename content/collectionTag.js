@@ -106,6 +106,7 @@
 		_syncChain: Promise.resolve(),
 		_syncNoteKey: null,
 		_syncUnresolved: 0,
+		_syncTimer: null,
 		onRulesChanged: null,
 
 		init({ id, version, rootURI }) {
@@ -130,6 +131,10 @@
 				this._timer = null;
 			}
 			this._queue.clear();
+			if (this._syncTimer !== null) {
+				clearTimeout(this._syncTimer);
+				this._syncTimer = null;
+			}
 			if (this._observerID) {
 				Zotero.Notifier.unregisterObserver(this._observerID);
 				this._observerID = null;
@@ -242,7 +247,18 @@
 			}
 			if (notes.length > 1) throw new Error("发现多条配置笔记，请先解决 Zotero 同步冲突");
 			const note = notes[0] || null;
-			if (note) await note.loadAllData();
+			if (note) {
+				// The sync payload is stored in the note body; loading unrelated item data is unnecessary.
+				if (typeof Zotero.Items.loadDataTypes === "function") {
+					await Zotero.Items.loadDataTypes([note], ["note"]);
+				}
+				else if (typeof note.loadDataType === "function") {
+					await note.loadDataType("note");
+				}
+				else {
+					await note.loadAllData();
+				}
+			}
 			return note;
 		},
 
@@ -251,7 +267,11 @@
 			const payload = parseNote(note.getNote());
 			const { rules, unresolved } = decodePayload(payload);
 			const before = JSON.stringify(this.getRules());
-			this.saveRules(rules);
+			const next = JSON.stringify(rules);
+			// Avoid preference writes and index rebuilds when a notifier fires but the
+			// remote payload is unchanged. A valid remote payload also clears the UI warning.
+			if (before !== next) this.saveRules(rules);
+			else this._corruptBackup = null;
 			this._syncNoteKey = note.key;
 			this._syncUnresolved = unresolved;
 			if (before !== JSON.stringify(this.getRules())) {
@@ -259,7 +279,22 @@
 			}
 		},
 
+		scheduleSyncRefresh() {
+			if (this._shuttingDown || !this.syncEnabled() || this._syncTimer !== null) return;
+			// Coalesce bursts of Zotero item/group notifications into one config lookup.
+			this._syncTimer = setTimeout(() => {
+				this._syncTimer = null;
+				if (!this._shuttingDown && this.syncEnabled()) {
+					this.refreshSync().catch(e => Zotero.logError(e));
+				}
+			}, 100);
+		},
+
 		refreshSync() {
+			if (this._syncTimer !== null) {
+				clearTimeout(this._syncTimer);
+				this._syncTimer = null;
+			}
 			if (!this.syncEnabled()) return Promise.resolve();
 			return this.serializeSync(async () => {
 				if (!this.syncEnabled()) return;
@@ -332,13 +367,29 @@
 		notify(event, type, ids, extraData) {
 			if (this._shuttingDown) return;
 			if (this.syncEnabled() && (type === "item" || type === "group")) {
-				// 不在 Notifier 回调中等待 DB 操作，避免事务互相等待。
-				const relevant = type === "group" || ids.some(id => {
-					const item = Zotero.Items.get(id);
-					return item && item.libraryID === Zotero.Libraries.userLibraryID &&
-						item.isNote() && item.isTopLevelItem();
-				}) || event === "delete";
-				if (relevant) this.refreshSync().catch(e => Zotero.logError(e));
+				// Group changes can resolve previously unavailable group-library rules.
+				let relevant = type === "group";
+				if (!relevant) {
+					const userLibraryID = Zotero.Libraries.userLibraryID;
+					relevant = (ids || []).some(id => {
+						const ref = Zotero.Items.getLibraryAndKeyFromID?.(id);
+						// Once identified, only the dedicated config note can change the payload.
+						if (this._syncNoteKey && ref) {
+							return ref.libraryID === userLibraryID && ref.key === this._syncNoteKey;
+						}
+						if (ref && ref.libraryID !== userLibraryID) return false;
+						const item = Zotero.Items.get(id);
+						if (item) {
+							if (item.libraryID !== userLibraryID) return false;
+							if (this._syncNoteKey && item.key !== this._syncNoteKey) return false;
+							return item.isNote() && item.isTopLevelItem();
+						}
+						// Before the first successful lookup, or when a deleted object has
+						// left the cache, retain the conservative deletion refresh.
+						return event === "delete" && !ref;
+					});
+				}
+				if (relevant) this.scheduleSyncRefresh();
 				return;
 			}
 			// 只关心"加入分类"；移出分类不做任何事
@@ -378,18 +429,8 @@
 			const result = { updated: 0, failed: 0, total: batch.size };
 			if (!batch.size || this._shuttingDown) return result;
 
-			const writes = [];
-			for (const [itemID, collectionIDs] of batch) {
-				if (this._shuttingDown) return result;
-				try {
-					const write = await this.prepareItem(itemID, collectionIDs);
-					if (write) writes.push(write);
-				}
-				catch (e) {
-					result.failed++;
-					Zotero.logError(e);
-				}
-			}
+			const writes = await this.prepareBatch(batch, result);
+			if (this._shuttingDown) return result;
 
 			for (let i = 0; i < writes.length && !this._shuttingDown; i += CHUNK_SIZE) {
 				const chunk = writes.slice(i, i + CHUNK_SIZE);
@@ -438,11 +479,18 @@
 					let updated = 0;
 					for (const { item, collectionIDs, tags: planned } of updates) {
 						if (this._shuttingDown) break;
-						// 写入前重查成员关系和已有标签，只使用本次事务已核对的标签。
-						const tags = this.tagsFor(item, collectionIDs).filter(name => planned.includes(name));
+						// Recheck membership/rules inside the transaction; only write names
+						// whose tag definitions were verified before any item was changed.
+						const plannedSet = new Set(planned);
+						const tags = this.tagsFor(item, collectionIDs).filter(name => plannedSet.has(name));
 						if (!tags.length) continue;
 						changedItems.push(item);
-						for (const name of tags) item.addTag(name, 0);
+						// One immutable tag-array update replaces N addTag() calls. Existing
+						// tag objects/types are retained exactly; only absent names are added.
+						item.setTags([
+							...item.getTags(),
+							...tags.map(tag => ({ tag, type: 0 }))
+						]);
 						await item.save();
 						updated++;
 					}
@@ -472,19 +520,131 @@
 			return 0;
 		},
 
-		/* 返回 { item, collectionIDs } 或 null（无需写入 / 不该写入） */
+		/* 是否存在可能命中规则的事件分类；无需读取文献对象即可判定。 */
+		hasApplicableRules(collectionIDs) {
+			const wanted = new Set();
+			for (const cid of collectionIDs) {
+				const collection = Zotero.Collections.get(cid);
+				if (collection) this.collectTags(collection, wanted);
+			}
+			return wanted.size > 0;
+		},
+
+		/* 仅加载打标签真正需要的 collections/tags 数据类型。 */
+		async loadRequiredData(items) {
+			if (!items.length) return new Map();
+			try {
+				if (typeof Zotero.Items.loadDataTypes === "function") {
+					await Zotero.Items.loadDataTypes(items, ["collections", "tags"]);
+				}
+				else {
+					for (const item of items) {
+						await item.loadDataType("collections");
+						await item.loadDataType("tags");
+					}
+				}
+				return new Map();
+			}
+			catch (bulkError) {
+				// A library-specific bulk-load failure must not discard otherwise valid
+				// items. Retry only still-unloaded types per object and report true failures.
+				const failures = new Map();
+				for (const item of items) {
+					try {
+						if (!item._loaded?.collections) await item.loadDataType("collections");
+						if (!item._loaded?.tags) await item.loadDataType("tags");
+					}
+					catch (e) {
+						failures.set(item.id, e);
+						Zotero.logError(e);
+					}
+				}
+				if (!failures.size) Zotero.debug("Collection Tag: recovered from a bulk data-load failure", 2);
+				return failures;
+			}
+		},
+
+		/* Prepare a complete event batch with one object fetch and at most two
+		 * data-type queries per library, rather than full-loading every item. */
+		async prepareBatch(batch, result) {
+			const candidates = [];
+			for (const [itemID, collectionIDs] of batch) {
+				if (this._shuttingDown) return [];
+				if (this.hasApplicableRules(collectionIDs)) candidates.push({ itemID, collectionIDs });
+			}
+			if (!candidates.length) return [];
+
+			let items;
+			try {
+				items = await Zotero.Items.getAsync(candidates.map(x => x.itemID));
+			}
+			catch (e) {
+				// Preserve per-item error isolation if Zotero's batched primary-data load fails.
+				const writes = [];
+				for (const candidate of candidates) {
+					if (this._shuttingDown) break;
+					try {
+						const write = await this.prepareItem(candidate.itemID, candidate.collectionIDs);
+						if (write) writes.push(write);
+					}
+					catch (itemError) {
+						result.failed++;
+						Zotero.logError(itemError);
+					}
+				}
+				return writes;
+			}
+
+			const byID = new Map(items.map(item => [item.id, item]));
+			const eligible = [];
+			for (const candidate of candidates) {
+				const item = byID.get(candidate.itemID);
+				if (!item) continue;
+				try {
+					// Attachments and notes are not valid collection-tag targets.
+					if (!item.isTopLevelItem()) continue;
+					const library = Zotero.Libraries.get(item.libraryID);
+					if (!library || !library.editable) continue;
+					eligible.push({ ...candidate, item });
+				}
+				catch (e) {
+					result.failed++;
+					Zotero.logError(e);
+				}
+			}
+			if (!eligible.length) return [];
+
+			const failures = await this.loadRequiredData(eligible.map(x => x.item));
+			const writes = [];
+			for (const entry of eligible) {
+				if (failures.has(entry.itemID)) {
+					result.failed++;
+					continue;
+				}
+				try {
+					// This is only an early filter; writeChunk rechecks inside its transaction.
+					if (this.tagsFor(entry.item, entry.collectionIDs).length) {
+						writes.push({ item: entry.item, collectionIDs: entry.collectionIDs });
+					}
+				}
+				catch (e) {
+					result.failed++;
+					Zotero.logError(e);
+				}
+			}
+			return writes;
+		},
+
+		/* 单条兼容入口；批处理正常路径使用 prepareBatch。 */
 		async prepareItem(itemID, collectionIDs) {
+			if (!this.hasApplicableRules(collectionIDs)) return null;
 			const item = await Zotero.Items.getAsync(itemID);
 			if (!item) return null;
-			// 附件、笔记不应出现在分类里，但同步或脚本可能产生这种事件
 			if (!item.isTopLevelItem()) return null;
-
 			const library = Zotero.Libraries.get(item.libraryID);
 			if (!library || !library.editable) return null;
-
-			await item.loadAllData();
-
-			// 先粗筛；写入前在事务里还会用同一个函数重算
+			const failures = await this.loadRequiredData([item]);
+			if (failures.has(itemID)) throw failures.get(itemID);
 			return this.tagsFor(item, collectionIDs).length ? { item, collectionIDs } : null;
 		},
 
@@ -535,17 +695,31 @@
 			for (const libraryID of libraryIDs) {
 				const library = Zotero.Libraries.get(libraryID);
 				if (!library || !library.editable) continue;
-				let collections = [];
-				try {
-					collections = Zotero.Collections.getByLibrary(libraryID, true, false) || [];
+				// Resolve only configured collection keys. Expand descendants only for
+				// rules that explicitly opt in; de-duplicate overlapping rule subtrees.
+				const targetCollectionIDs = new Set();
+				for (const rule of this._rules) {
+					if (rule.libraryID !== libraryID) continue;
+					try {
+						const collectionID = Zotero.Collections.getIDFromLibraryAndKey(libraryID, rule.collectionKey);
+						const collection = collectionID && Zotero.Collections.get(collectionID);
+						if (!collection) continue;
+						targetCollectionIDs.add(collection.id);
+						if (rule.includeSubcollections) {
+							for (const child of collection.getDescendents(false, "collection", false)) {
+								targetCollectionIDs.add(child.id);
+							}
+						}
+					}
+					catch (e) {
+						scanFailed++;
+						Zotero.logError(e);
+					}
 				}
-				catch (e) {
-					scanFailed++;
-					Zotero.logError(e);
-				}
-				for (const collection of collections) {
+				for (const collectionID of targetCollectionIDs) {
 					if (this._shuttingDown) break;
-					if (!this.collectTags(collection, new Set()).size) continue;
+					const collection = Zotero.Collections.get(collectionID);
+					if (!collection) continue;
 					try {
 						for (const item of await collection.getChildItems(false, false) || []) {
 							this.enqueue(item.id, collection.id);
