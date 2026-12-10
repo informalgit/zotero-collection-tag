@@ -158,14 +158,26 @@
 .ct-collection-chips {
 	margin-bottom: 4px;
 	min-width: 0;
+	flex-direction: column;
+	align-items: stretch;
 }
-.ct-collection-chips .ct-chip {
-	max-width: 100%;
-	box-sizing: border-box;
+.ct-collection-entry {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex-wrap: wrap;
+	padding: 4px 6px;
+	border: 1px solid rgba(128, 128, 128, 0.25);
+	border-radius: 5px;
+}
+.ct-collection-name {
+	flex: 1 1 130px;
+	min-width: 0;
 	overflow-wrap: anywhere;
 }
-.ct-collection-chips .ct-chip > span {
-	min-width: 0;
+.ct-collection-entry .ct-sub {
+	padding-top: 0;
+	font-size: 0.9em;
 }
 .ct-actions {
 	flex-wrap: wrap;

@@ -110,7 +110,7 @@
 	}
 
 	function newEmptyRow() {
-		return { collections: [], includeSubcollections: false, tags: [], error: "" };
+		return { collections: [], tags: [], error: "" };
 	}
 
 	function collectionRefKey(c) {
@@ -120,15 +120,15 @@
 	function rowsFromRules() {
 		const rules = CT.getRules();
 		loadedRules = JSON.stringify(rules);
-		// 按相同标签集合、相同子分类选项合并展示；底层仍兼容 v1 的单分类规则。
+		// 只按标签集合合并展示；每个分类独立保留子分类选项。
 		const groups = new Map();
 		for (const rule of rules) {
-			const key = JSON.stringify([!!rule.includeSubcollections, [...rule.tags].sort()]);
+			const key = JSON.stringify([...rule.tags].sort());
 			if (!groups.has(key)) {
-				groups.set(key, { collections: [], includeSubcollections: !!rule.includeSubcollections,
-					tags: [...rule.tags], error: "" });
+				groups.set(key, { collections: [], tags: [...rule.tags], error: "" });
 			}
-			groups.get(key).collections.push({ libraryID: rule.libraryID, collectionKey: rule.collectionKey });
+			groups.get(key).collections.push({ libraryID: rule.libraryID, collectionKey: rule.collectionKey,
+				includeSubcollections: !!rule.includeSubcollections });
 		}
 		const result = [...groups.values()];
 		if (!result.length) result.push(newEmptyRow());
@@ -237,8 +237,16 @@
 			for (const ref of row.collections) {
 				const found = collections.find(c => selectedKey(c) === collectionRefKey(ref));
 				const label = found ? found.label : "⚠ 不可用的分类（" + ref.collectionKey + "）";
-				chips.appendChild(h("span", { class: "ct-chip", title: label }, [
-					h("span", { text: label }),
+				const sub = h("input", { type: "checkbox" });
+				sub.checked = !!ref.includeSubcollections;
+				sub.addEventListener("change", () => {
+					if (busy) { sub.checked = !!ref.includeSubcollections; return; }
+					ref.includeSubcollections = sub.checked;
+					setDirty(true);
+				});
+				chips.appendChild(h("div", { class: "ct-collection-entry" }, [
+					h("span", { class: "ct-collection-name", title: label, text: label }),
+					h("label", { class: "ct-sub", title: "仅对此分类启用子分类继承" }, [sub, "包含子分类"]),
 					h("button", { type: "button", class: "ct-chip-x", title: "移除分类", text: "×",
 						onclick: () => {
 							if (busy) return;
@@ -257,7 +265,7 @@
 			if (busy) return;
 			const key = selectedKey(collection);
 			if (!row.collections.some(c => collectionRefKey(c) === key)) {
-				row.collections.push({ libraryID: collection.libraryID, collectionKey: collection.key });
+				row.collections.push({ libraryID: collection.libraryID, collectionKey: collection.key, includeSubcollections: false });
 				row.error = "";
 				renderSelected();
 				updateRowError(row);
@@ -300,13 +308,6 @@
 	function renderRow(row) {
 		const select = renderCollectionDropdown(row);
 
-		const sub = h("input", { type: "checkbox" });
-		sub.checked = !!row.includeSubcollections;
-		sub.addEventListener("change", () => {
-			if (busy) { sub.checked = row.includeSubcollections; return; }
-			row.includeSubcollections = sub.checked;
-			setDirty(true);
-		});
 
 		const chips = h("div", { class: "ct-chips" });
 		const input = h("input", { class: "ct-tag-input", type: "text", placeholder: "添加标签…" });
@@ -373,7 +374,6 @@
 		return h("div", { class: "ct-row" }, [
 			h("div", { class: "ct-row-main" }, [
 				select,
-				h("label", { class: "ct-sub" }, [sub, "包含子分类"]),
 				h("div", { class: "ct-tags" }, [chips, input, list]),
 				removeBtn
 			]),
@@ -419,7 +419,7 @@
 			await CT.saveConfiguredRules(rows.flatMap(r => r.collections.map(c => ({
 				libraryID: c.libraryID,
 				collectionKey: c.collectionKey,
-				includeSubcollections: !!r.includeSubcollections,
+				includeSubcollections: !!c.includeSubcollections,
 				tags: [...r.tags]
 			}))), loadedRules);
 			rows = rowsFromRules();
