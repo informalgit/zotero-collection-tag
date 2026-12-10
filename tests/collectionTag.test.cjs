@@ -107,6 +107,7 @@ function fixture() {
 	return {
 		plugin,
 		item,
+		collections,
 		itemTags,
 		cachedTags,
 		get rebuilds() { return rebuilds; },
@@ -189,4 +190,31 @@ test("multiple new tags are applied with one setTags call and never overwrite ex
 		{ tag: "protected", type: 1 }, { tag: "first", type: 1 },
 		{ tag: "second", type: 0 }, { tag: "third", type: 0 }
 	]);
+});
+
+
+test("backfill scans only rule-bound collections and opted-in descendants", async () => {
+	const f = fixture();
+	const parent = f.collections.get(1);
+	const sibling = f.collections.get(2);
+	const child = { id: 3, key: "CHILD", libraryID: 1, parentID: 1 };
+	f.collections.set(child.id, child);
+	parent.getDescendents = () => [{ id: child.id }];
+	const parentItem = f.item(20);
+	const childItem = f.item(21);
+	const siblingItem = f.item(22);
+	parentItem.getCollections = () => [parent.id];
+	childItem.getCollections = () => [child.id];
+	siblingItem.getCollections = () => [sibling.id];
+	parent.getChildItems = () => [parentItem];
+	child.getChildItems = () => [childItem];
+	sibling.getChildItems = () => { throw new Error("unconfigured sibling must not be scanned"); };
+	f.plugin._queue.clear();
+	f.plugin.saveRules([{ libraryID: 1, collectionKey: "COLLECT1", includeSubcollections: true, tags: ["automatic"] }]);
+	const result = await f.plugin.applyToExisting();
+	assert.equal(result.updated, 2);
+	assert.equal(result.failed, 0);
+	assert.deepEqual(f.itemTags.get(20), [{ tag: "automatic", type: 0 }]);
+	assert.deepEqual(f.itemTags.get(21), [{ tag: "automatic", type: 0 }]);
+	assert.deepEqual(f.itemTags.get(22), []);
 });
