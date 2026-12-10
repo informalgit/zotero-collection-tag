@@ -4,7 +4,7 @@
  const ct=Zotero.CollectionTag;
  if(!ct) throw new Error("Collection Tag is not running");
  if(ct.__perfProfile) throw new Error("Profiler already running; call Zotero.CollectionTag.__perfProfile.stop()");
- const names=["notify","prepareItem","tagsFor","collectTags","writeChunk","flush","findConfigNote","acceptSyncNote","reloadRules","saveRules","applyToExisting"];
+ const names=["notify","scheduleSyncRefresh","prepareBatch","prepareItem","loadRequiredData","hasApplicableRules","tagsFor","collectTags","writeChunk","flush","findConfigNote","acceptSyncNote","reloadRules","saveRules","applyToExisting"];
  const clock=()=>typeof performance!=="undefined"?performance.now():Date.now();
  const began=clock(),stats=Object.create(null),wrappers=[];
  for(const name of names){
