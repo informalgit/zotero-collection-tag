@@ -1,7 +1,7 @@
 {
 	"manifest_version": 2,
 	"name": "Collection Tag",
-	"version": "1.2.1",
+	"version": "1.3.0",
 	"description": "条目加入指定分类时自动打标签；支持多分类规则与可选 Zotero 配置同步",
 	"applications": {
 		"zotero": {
