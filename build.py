@@ -1,8 +1,10 @@
 """Build collection-tag.xpi from the current source files."""
 
 import json
+import os
+import shutil
+import subprocess
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
 
@@ -25,13 +27,24 @@ def main():
     if not zotero["update_url"].startswith("https://"):
         raise SystemExit("manifest.json: applications.zotero.update_url must use HTTPS")
 
-    with TemporaryDirectory(dir=root) as directory:
-        target = root / "collection-tag.xpi"
-        staged = Path(directory) / target.name
+    node = shutil.which("node")
+    if node:
+        for name in files:
+            if name.endswith(".js") and name != "prefs.js":
+                subprocess.run([node, "--check", str(root / name)], check=True)
+
+    # Write staged file directly in root so it inherits the project folder ACL on Windows
+    # (TemporaryDirectory creates a restrictive private ACL that survives Path.replace).
+    target = root / "collection-tag.xpi"
+    staged = root / f".{target.name}.{os.getpid()}.tmp"
+    try:
         with ZipFile(staged, "w", compression=ZIP_DEFLATED) as package:
             for name in files:
                 package.write(root / name, arcname=name)
         staged.replace(target)
+    finally:
+        if staged.exists():
+            staged.unlink()
 
 
 if __name__ == "__main__":

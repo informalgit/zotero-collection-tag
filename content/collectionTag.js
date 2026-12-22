@@ -1,21 +1,37 @@
 /* Collection Tag — 核心逻辑
  *
- * 本地缓存：collectionTag.rules；可选通过个人库专用笔记同步。
- *   { "version": 1, "rules": [ { libraryID, collectionKey, includeSubcollections, tags: [] } ] }
+ * 配置存储：全部保存在 Zotero 个人库的专用独立笔记中，随 Zotero 自动跨设备同步。
+ *   笔记格式：<p>{自定义文件名}</p><p>COLLECTION_TAG_CONFIG_V1:{encoded JSON}</p>
+ *   JSON 结构：{ "version": 1, "rules": [ { library, collectionKey, includeSubcollections, tags: [] } ] }
  *
  * 触发：Zotero.Notifier 的 collection-item / add 事件，id 为 "<collectionID>-<itemID>"。
  * 处理：延后 500ms 合并一批事件，串行写入；每 100 条一个事务，写入前重新校验。
  */
 
 (function () {
-	const PREF_RULES = "collectionTag.rules";
-	const PREF_CORRUPT = "collectionTag.rules.corrupt";
-	const RULES_VERSION = 1;
-	const PREF_SYNC = "collectionTag.syncEnabled";
-	const PREF_SYNC_BACKUP = "collectionTag.rules.beforeSync";
-	const SYNC_TAG = "Collection Tag · Configuration";
+	const DEFAULT_CONFIG_TITLE = "Collection Tag — Configuration (do not edit or delete)";
 	const SYNC_MARKER = "COLLECTION_TAG_CONFIG_V1:";
 	const SYNC_VERSION = 1;
+
+	function escapeHTML(str) {
+		return String(str)
+			.replace(/&/g, "&amp;")
+			.replace(/</g, "&lt;")
+			.replace(/>/g, "&gt;");
+	}
+
+	function unescapeHTML(str) {
+		return String(str)
+			.replace(/&quot;/g, "\"")
+			.replace(/&#39;/g, "'")
+			.replace(/&lt;/g, "<")
+			.replace(/&gt;/g, ">")
+			.replace(/&amp;/g, "&");
+	}
+
+	function normalizeConfigTitle(raw) {
+		return String(raw ?? "").replace(/[\r\n]+/g, " ").trim().normalize("NFC");
+	}
 
 	// groupID 是跨设备稳定的 ID；libraryID 是每个本地数据库分配的 ID。
 	function stableLibrary(libraryID) {
@@ -38,7 +54,7 @@
 
 	function decodePayload(payload) {
 		if (!payload || payload.version !== SYNC_VERSION || !Array.isArray(payload.rules)) {
-			throw new Error("不支持或损坏的同步配置");
+			throw new Error("不支持或损坏的配置笔记");
 		}
 		const seen = new Set();
 		const rules = [];
@@ -48,33 +64,96 @@
 				!(r.library === "user" || /^group:[1-9]\d*$/.test(r.library)) ||
 				typeof r.collectionKey !== "string" || !r.collectionKey ||
 				!Array.isArray(r.tags) || r.tags.some(t => typeof t !== "string") ||
-				typeof r.includeSubcollections !== "boolean") throw new Error("同步规则格式无效");
+				typeof r.includeSubcollections !== "boolean") throw new Error("配置规则格式无效");
 			const key = r.library + "/" + r.collectionKey;
-			if (seen.has(key)) throw new Error("同步规则中有重复分类");
+			if (seen.has(key)) throw new Error("配置规则中有重复分类");
 			seen.add(key);
 			const libraryID = localLibrary(r.library);
 			if (!libraryID) { unresolved++; continue; }
 			const rule = normalizeRule({ ...r, libraryID });
-			if (!rule || !rule.tags.length) throw new Error("同步规则缺少有效标签");
+			if (!rule || !rule.tags.length) throw new Error("配置规则缺少有效标签");
 			rules.push(rule);
 		}
 		return { rules, unresolved };
 	}
 
-	function noteHTML(payload) {
-		return "<p>Collection Tag — Configuration (do not edit or delete)</p><p>" +
-			SYNC_MARKER + encodeURIComponent(JSON.stringify(payload)) + "</p>";
+	function noteHTML(payload, title) {
+		const heading = normalizeConfigTitle(title) || DEFAULT_CONFIG_TITLE;
+		const json = JSON.stringify(payload, null, 2);
+		return "<p>" + escapeHTML(heading) + "</p><pre>" +
+			SYNC_MARKER + "\n" + escapeHTML(json) + "</pre>";
+	}
+
+	function unwrapNoteContainer(html) {
+		let s = String(html || "").trim();
+		for (let i = 0; i < 3; i++) {
+			const next = s.replace(
+				/^<div\b[^>]*(?:data-schema-version|class=["'][^"']*zotero-note[^"']*["'])[^>]*>([\s\S]*)<\/div>$/i,
+				"$1"
+			).trim();
+			if (next === s) break;
+			s = next;
+		}
+		return s;
+	}
+
+	function parseNoteTitle(html) {
+		if (typeof html !== "string") return DEFAULT_CONFIG_TITLE;
+		const inner = unwrapNoteContainer(html);
+		const match = inner.match(/<(?:p|div|h[1-6])[^>]*>([\s\S]*?)<\/(?:p|div|h[1-6])>/i);
+		if (match && !match[1].includes(SYNC_MARKER)) {
+			const text = unescapeHTML(match[1].replace(/<[^>]+>/g, "")).trim();
+			if (text) return text;
+		}
+		return DEFAULT_CONFIG_TITLE;
 	}
 
 	function parseNote(html) {
-		const match = html.match(/COLLECTION_TAG_CONFIG_V1:([^<\s]+)/);
-		if (!match) throw new Error("配置笔记内容缺失或已被编辑");
-		return JSON.parse(decodeURIComponent(match[1]));
+		const raw = String(html || "");
+		const idx = raw.indexOf(SYNC_MARKER);
+		if (idx === -1) throw new Error("配置笔记内容缺失或已被编辑");
+		const after = raw.slice(idx + SYNC_MARKER.length);
+		// 新版可读 JSON（兼容 Zotero 笔记编辑器插入的 <code>/<br>/实体转义）
+		const plain = unescapeHTML(
+			after
+				.replace(/<br\s*\/?>/gi, "\n")
+				.replace(/<\/(?:p|div|pre|code)>/gi, "\n")
+				.replace(/<[^>]+>/g, "")
+		).trim();
+		if (plain.startsWith("{")) {
+			let depth = 0;
+			let inString = false;
+			let escaped = false;
+			for (let i = 0; i < plain.length; i++) {
+				const ch = plain[i];
+				if (inString) {
+					if (escaped) escaped = false;
+					else if (ch === "\\") escaped = true;
+					else if (ch === "\"") inString = false;
+				}
+				else if (ch === "\"") {
+					inString = true;
+				}
+				else if (ch === "{") {
+					depth++;
+				}
+				else if (ch === "}") {
+					depth--;
+					if (depth === 0) return JSON.parse(plain.slice(0, i + 1));
+				}
+			}
+			throw new Error("配置笔记 JSON 格式损坏");
+		}
+		// 兼容旧版 v1.3.0 的 encodeURIComponent 格式
+		const legacy = after.match(/^([^<\s]+)/);
+		if (!legacy) throw new Error("配置笔记内容缺失或已被编辑");
+		return JSON.parse(decodeURIComponent(legacy[1]));
 	}
 	const DEBOUNCE_MS = 500;
 	const SINGLE_EVENT_MS = 20;
 	const PREPARE_CHUNK_SIZE = 100;
 	const CHUNK_SIZE = 100;
+	const MAX_TAG_RETRIES = 2;
 
 	function normalizeRule(r) {
 		if (!r || typeof r.collectionKey !== "string" || !r.collectionKey) return null;
@@ -101,26 +180,33 @@
 		_byKey: new Map(),      // "<libraryID>/<collectionKey>" -> rule[]
 		_queue: new Map(),      // itemID -> Set(collectionID)
 		_timer: null,
+		_observer: null,
 		_observerID: null,
 		_shuttingDown: false,
 		_flushing: Promise.resolve(),
-		_corruptBackup: null,
 		_syncChain: Promise.resolve(),
 		_syncNoteKey: null,
+		_syncNoteID: null,
+		_configTitle: DEFAULT_CONFIG_TITLE,
 		_syncUnresolved: 0,
 		_syncTimer: null,
 		onRulesChanged: null,
 
 		init({ id, version, rootURI }) {
+			this._shuttingDown = false;
 			this.id = id;
 			this.version = version;
 			this.rootURI = rootURI;
-			this.reloadRules();
+			this._applyRules([]);
+			this._syncNoteKey = null;
+			this._syncNoteID = null;
+			this._configTitle = DEFAULT_CONFIG_TITLE;
+			this._syncUnresolved = 0;
 			this._observer = {
 				notify: (event, type, ids, extraData) => this.notify(event, type, ids, extraData)
 			};
 			this._observerID = Zotero.Notifier.registerObserver(
-				this._observer, ["collection-item", "item", "item-tag", "group"], "collection-tag"
+				this._observer, ["collection-item", "item", "group"], "collection-tag"
 			);
 			this.refreshSync().catch(e => Zotero.logError(e));
 		},
@@ -141,7 +227,8 @@
 				Zotero.Notifier.unregisterObserver(this._observerID);
 				this._observerID = null;
 			}
-			if (this.paneID && typeof Zotero.PreferencePanes.unregister == "function") {
+			this._observer = null;
+			if (this.paneID && typeof Zotero.PreferencePanes.unregister === "function") {
 				try {
 					Zotero.PreferencePanes.unregister(this.paneID);
 				}
@@ -150,6 +237,13 @@
 				}
 				this.paneID = null;
 			}
+		},
+
+		waitForIdle() {
+			return Promise.all([
+				this._flushing.catch(() => {}),
+				this._syncChain.catch(() => {})
+			]);
 		},
 
 		async registerPane() {
@@ -162,46 +256,13 @@
 			});
 		},
 
-		/* ---------- 规则存取 ---------- */
+		/* ---------- 内存规则索引（唯一正本在 Zotero 配置笔记） ---------- */
 
-		reloadRules() {
-			let rules = null;
-			try {
-				const raw = Zotero.Prefs.get(PREF_RULES);
-				if (!raw) rules = [];
-				else {
-					const parsed = JSON.parse(raw);
-					if (parsed && Array.isArray(parsed.rules)) {
-						const normalized = parsed.rules.map(normalizeRule);
-						if (normalized.some(rule => !rule)) {
-							throw new Error("Collection Tag: invalid rule");
-						}
-						rules = normalized;
-					}
-				}
-			}
-			catch (e) {
-				Zotero.logError(e);
-			}
-			if (Array.isArray(rules)) {
-				this._corruptBackup = null;
-			}
-			else {
-				// 配置损坏：先把原文挪到备份 pref，防止下次保存时永久丢失
-				let raw = null;
-				try {
-					raw = Zotero.Prefs.get(PREF_RULES);
-					if (raw) Zotero.Prefs.set(PREF_CORRUPT, raw);
-				}
-				catch (e) {
-					Zotero.logError(e);
-				}
-				this._corruptBackup = raw;
-				rules = [];
-			}
-			this._rules = rules;
+		_applyRules(rules) {
+			const normalized = (rules || []).map(normalizeRule).filter(Boolean);
+			this._rules = normalized;
 			this._byKey = new Map();
-			for (const rule of rules) {
+			for (const rule of normalized) {
 				const k = rule.libraryID + "/" + rule.collectionKey;
 				if (!this._byKey.has(k)) this._byKey.set(k, []);
 				this._byKey.get(k).push(rule);
@@ -212,19 +273,17 @@
 			return JSON.parse(JSON.stringify(this._rules));
 		},
 
-		saveRules(rules) {
-			const normalized = (rules || []).map(normalizeRule).filter(Boolean);
-			const payload = { version: RULES_VERSION, rules: normalized };
-			// 写入失败要抛给面板显示，不能静默让用户以为已保存
-			Zotero.Prefs.set(PREF_RULES, JSON.stringify(payload));
-			this.reloadRules();
+		getConfigInfo() {
+			return {
+				title: this._configTitle || DEFAULT_CONFIG_TITLE,
+				defaultTitle: DEFAULT_CONFIG_TITLE,
+				noteKey: this._syncNoteKey || null,
+				noteID: this._syncNoteID || null,
+				exists: !!(this._syncNoteKey || this._syncNoteID)
+			};
 		},
 
-		/* ---------- 配置同步 ---------- */
-
-		syncEnabled() {
-			return Zotero.Prefs.get(PREF_SYNC) === true;
-		},
+		/* ---------- Zotero 配置笔记存取与同步 ---------- */
 
 		serializeSync(fn) {
 			const run = this._syncChain.then(() => {
@@ -239,54 +298,78 @@
 			const search = new Zotero.Search();
 			search.libraryID = Zotero.Libraries.userLibraryID;
 			search.addCondition("itemType", "is", "note");
-			search.addCondition("tag", "is", SYNC_TAG);
+			search.addCondition("note", "contains", SYNC_MARKER);
 			const ids = await search.search();
-			const notes = [];
+			const candidates = [];
 			for (const id of ids) {
 				const note = await Zotero.Items.getAsync(id);
 				if (!note || note.deleted || !note.isNote() || !note.isTopLevelItem()) continue;
-				notes.push(note);
+				candidates.push(note);
 			}
+			if (!candidates.length) return null;
+			// 仅加载正文用于校验和解析，避免无谓的全量数据加载。
+			if (typeof Zotero.Items.loadDataTypes === "function") {
+				await Zotero.Items.loadDataTypes(candidates, ["note"]);
+			}
+			else {
+				for (const note of candidates) {
+					if (typeof note.loadDataType === "function") await note.loadDataType("note");
+					else await note.loadAllData();
+				}
+			}
+			const notes = candidates.filter(note => String(note.getNote() || "").includes(SYNC_MARKER));
 			if (notes.length > 1) throw new Error("发现多条配置笔记，请先解决 Zotero 同步冲突");
-			const note = notes[0] || null;
-			if (note) {
-				// The sync payload is stored in the note body; loading unrelated item data is unnecessary.
-				if (typeof Zotero.Items.loadDataTypes === "function") {
-					await Zotero.Items.loadDataTypes([note], ["note"]);
-				}
-				else if (typeof note.loadDataType === "function") {
-					await note.loadDataType("note");
-				}
-				else {
-					await note.loadAllData();
-				}
-			}
-			return note;
+			return notes[0] || null;
+		},
+
+		async _createConfigNote(payload, title) {
+			const note = new Zotero.Item("note");
+			note.libraryID = Zotero.Libraries.userLibraryID;
+			note.setNote(noteHTML(payload, title));
+			await note.saveTx();
+			// 再查一次以发现并发创建的重复笔记并取得规范 ID/key。
+			const canonical = await this.findConfigNote();
+			if (!canonical) throw new Error("创建配置笔记失败");
+			return canonical;
 		},
 
 		acceptSyncNote(note) {
-			if (!note) throw new Error("未找到配置笔记，请先完成 Zotero 同步或从回收站恢复");
-			const payload = parseNote(note.getNote());
+			if (!note) {
+				if (this._syncNoteKey) {
+					this._syncNoteID = null;
+					throw new Error("未找到配置笔记，请先完成 Zotero 同步或从回收站恢复");
+				}
+				this._applyRules([]);
+				this._configTitle = DEFAULT_CONFIG_TITLE;
+				this._syncNoteKey = null;
+				this._syncNoteID = null;
+				this._syncUnresolved = 0;
+				return;
+			}
+			const html = note.getNote();
+			const payload = parseNote(html);
+			const title = parseNoteTitle(html);
 			const { rules, unresolved } = decodePayload(payload);
-			const before = JSON.stringify(this._rules);
-			const next = JSON.stringify(rules);
-			// Avoid preference writes and index rebuilds when a notifier fires but the
-			// remote payload is unchanged. A valid remote payload also clears the UI warning.
-			if (before !== next || this._corruptBackup !== null) this.saveRules(rules);
-			else this._corruptBackup = null;
+			const beforeRules = JSON.stringify(this._rules);
+			const beforeTitle = this._configTitle;
+			const beforeKey = this._syncNoteKey;
+			const nextRules = JSON.stringify(rules);
+			if (beforeRules !== nextRules) this._applyRules(rules);
+			this._configTitle = title;
 			this._syncNoteKey = note.key;
+			this._syncNoteID = note.id;
 			this._syncUnresolved = unresolved;
-			if (before !== JSON.stringify(this._rules)) {
+			if (beforeRules !== JSON.stringify(this._rules) || beforeTitle !== title || beforeKey !== note.key) {
 				try { this.onRulesChanged?.(); } catch (e) { Zotero.logError(e); }
 			}
 		},
 
 		scheduleSyncRefresh() {
-			if (this._shuttingDown || !this.syncEnabled() || this._syncTimer !== null) return;
+			if (this._shuttingDown || this._syncTimer !== null) return;
 			// Coalesce bursts of Zotero item/group notifications into one config lookup.
 			this._syncTimer = setTimeout(() => {
 				this._syncTimer = null;
-				if (!this._shuttingDown && this.syncEnabled()) {
+				if (!this._shuttingDown) {
 					this.refreshSync().catch(e => Zotero.logError(e));
 				}
 			}, 100);
@@ -297,41 +380,8 @@
 				clearTimeout(this._syncTimer);
 				this._syncTimer = null;
 			}
-			if (!this.syncEnabled()) return Promise.resolve();
 			return this.serializeSync(async () => {
-				if (!this.syncEnabled()) return;
 				this.acceptSyncNote(await this.findConfigNote());
-			});
-		},
-
-		enableSync(confirmCreate) {
-			return this.serializeSync(async () => {
-				if (this.syncEnabled()) return;
-				const current = this.getRules();
-				let note = await this.findConfigNote();
-				if (!note) {
-					if (!confirmCreate()) throw new Error("未启用：请先同步已有配置");
-					note = new Zotero.Item("note");
-					note.libraryID = Zotero.Libraries.userLibraryID;
-					note.setNote(noteHTML(encodeRules(current)));
-					note.addTag(SYNC_TAG, 0);
-					await note.saveTx();
-					// 再检查是否存在并发创建的第二条笔记。
-					note = await this.findConfigNote();
-				}
-				// 先校验再覆盖；旧配置仍保存在本地备份 pref 中。
-				decodePayload(parseNote(note.getNote()));
-				Zotero.Prefs.set(PREF_SYNC_BACKUP, JSON.stringify({ version: RULES_VERSION, rules: current }));
-				this.acceptSyncNote(note);
-				Zotero.Prefs.set(PREF_SYNC, true);
-			});
-		},
-
-		disableSync() {
-			return this.serializeSync(async () => {
-				Zotero.Prefs.set(PREF_SYNC, false);
-				this._syncNoteKey = null;
-				this._syncUnresolved = 0;
 			});
 		},
 
@@ -339,17 +389,20 @@
 			return this.serializeSync(async () => {
 				const normalized = rules.map(normalizeRule);
 				if (normalized.some(r => !r || !r.tags.length)) throw new Error("规则无效");
-				if (!this.syncEnabled()) {
-					if (expected !== JSON.stringify(this.getRules())) throw new Error("配置已变化，请重新打开面板");
-					this.saveRules(normalized);
+				let note = await this.findConfigNote();
+				if (!note) {
+					if (this._syncNoteKey) throw new Error("未找到配置笔记，请先完成 Zotero 同步或从回收站恢复");
+					if (expected !== JSON.stringify(this.getRules())) throw new Error("其他设备已修改配置，请放弃改动并重新编辑");
+					if (this._shuttingDown) throw new Error("插件已关闭");
+					note = await this._createConfigNote(encodeRules(normalized), this._configTitle);
+					this.acceptSyncNote(note);
 					return;
 				}
-				const note = await this.findConfigNote();
 				this.acceptSyncNote(note);
 				if (this._syncUnresolved) throw new Error("部分群组库尚未同步，暂不能覆盖云端规则");
 				if (expected !== JSON.stringify(this.getRules())) throw new Error("其他设备已修改配置，请放弃改动并重新编辑");
 				const oldNote = note.getNote();
-				const nextNote = noteHTML(encodeRules(normalized));
+				const nextNote = noteHTML(encodeRules(normalized), this._configTitle);
 				if (this._shuttingDown) throw new Error("插件已关闭");
 				if (oldNote !== nextNote) {
 					note.setNote(nextNote);
@@ -360,24 +413,62 @@
 						throw e;
 					}
 				}
-				this.saveRules(normalized);
+				this._applyRules(normalized);
 			});
+		},
+
+		saveConfigTitle(newTitle) {
+			return this.serializeSync(async () => {
+				const title = normalizeConfigTitle(newTitle);
+				if (!title) throw new Error("配置文件名不能为空");
+				let note = await this.findConfigNote();
+				if (!note) {
+					if (this._syncNoteKey) throw new Error("未找到配置笔记，请先完成 Zotero 同步或从回收站恢复");
+					if (this._shuttingDown) throw new Error("插件已关闭");
+					note = await this._createConfigNote({ version: SYNC_VERSION, rules: [] }, title);
+					this.acceptSyncNote(note);
+					return title;
+				}
+				const rawPayload = parseNote(note.getNote());
+				this.acceptSyncNote(note);
+				const oldNote = note.getNote();
+				const nextNote = noteHTML(rawPayload, title);
+				if (this._shuttingDown) throw new Error("插件已关闭");
+				if (oldNote !== nextNote) {
+					note.setNote(nextNote);
+					try { await note.saveTx(); }
+					catch (e) {
+						await note.reload(["primaryData", "note"], true).catch(() => {});
+						throw e;
+					}
+				}
+				this._configTitle = title;
+				this._syncNoteKey = note.key;
+				this._syncNoteID = note.id;
+				return title;
+			});
+		},
+
+		async showConfigNoteInLibrary() {
+			const note = await this.findConfigNote();
+			if (!note) throw new Error("尚未创建配置笔记，请先保存规则或配置文件名");
+			this._syncNoteKey = note.key;
+			this._syncNoteID = note.id;
+			const pane = Zotero.getActiveZoteroPane?.();
+			if (!pane || typeof pane.selectItem !== "function") {
+				throw new Error("未找到可用的 Zotero 主窗口");
+			}
+			const selected = await pane.selectItem(note.id, { inLibraryRoot: true });
+			if (selected === false) throw new Error("未能在文库中定位到配置笔记");
+			Zotero.getMainWindow?.()?.focus();
+			return note.id;
 		},
 
 		/* ---------- 触发 ---------- */
 
 		notify(event, type, ids, extraData) {
 			if (this._shuttingDown) return;
-			if ((type === "item" || type === "item-tag" || type === "group") && this.syncEnabled()) {
-				if (type === "item-tag") {
-					// Marker addition/removal can introduce a second config note or invalidate the current one.
-					const markerID = Zotero.Tags.getID(SYNC_TAG);
-					if ((ids || []).some(id => {
-						const data = extraData?.[id];
-						return data?.tag === SYNC_TAG || (markerID && Number(String(id).split("-")[1]) === markerID);
-					})) this.scheduleSyncRefresh();
-					return;
-				}
+			if (type === "item" || type === "group") {
 				// Group changes can resolve previously unavailable group-library rules.
 				let relevant = type === "group";
 				if (!relevant) {
@@ -392,9 +483,15 @@
 							if (item.libraryID !== userLibraryID) return false;
 							if (!item.isNote() || !item.isTopLevelItem()) return false;
 							if (!this._syncNoteKey || item.key === this._syncNoteKey) return true;
-							// Unknown/unloaded tag state must not hide a newly synced duplicate.
-							if (typeof item.hasTag !== "function") return event === "add";
-							try { return item.hasTag(SYNC_TAG); } catch (_) { return true; }
+							// 仅当其他独立笔记正文含配置标记（或尚未加载正文的新增笔记）时复查，避免普通笔记引发无效查询。
+							try {
+								const body = typeof item.getNote === "function" ? item.getNote() : "";
+								if (typeof body === "string" && body.length) return body.includes(SYNC_MARKER);
+							}
+							catch (_) {
+								return event === "add" || event === "modify";
+							}
+							return event === "add";
 						}
 						// Before the first successful lookup, or when a deleted object has
 						// left the cache, retain the conservative deletion refresh.
@@ -445,7 +542,10 @@
 				await this.waitForSync();
 				return this._runFlush(onProgress);
 			});
-			this._flushing = run.catch(e => Zotero.logError(e));
+			this._flushing = run.catch(e => {
+				Zotero.logError(e);
+				return { updated: 0, failed: 0, total: 0, error: e };
+			});
 			return this._flushing;
 		},
 
@@ -498,7 +598,7 @@
 		},
 
 		async writeChunk(chunk) {
-			while (!this._shuttingDown) {
+			for (let attempt = 0; attempt <= MAX_TAG_RETRIES && !this._shuttingDown; attempt++) {
 				const missingTags = new Set();
 				const changedItems = [];
 				const saved = await Zotero.DB.executeTransaction(async () => {
@@ -515,7 +615,6 @@
 
 					let updated = 0;
 					for (const { item, collectionIDs, tags: planned } of updates) {
-						if (this._shuttingDown) break;
 						// Recheck membership/rules inside the transaction; only write names
 						// whose tag definitions were verified before any item was changed.
 						const plannedSet = new Set(planned);
@@ -548,12 +647,16 @@
 					}
 				});
 				if (!missingTags.size) return saved;
-
-				// 先提交新标签的定义。条目写入回滚时，Zotero 缓存里的标签 ID 仍然有效。
-				for (const name of missingTags) {
-					if (this._shuttingDown) return 0;
-					await Zotero.DB.executeTransaction(() => Zotero.Tags.create(name));
+				if (attempt === MAX_TAG_RETRIES) {
+					throw new Error("Collection Tag: unable to resolve tag IDs: " + [...missingTags].join(", "));
 				}
+
+				// 单事务批量预提交所有新标签定义，避免逐个标签反复开事务，且条目写入回滚时标签 ID 仍有效。
+				await Zotero.DB.executeTransaction(async () => {
+					for (const name of missingTags) {
+						await Zotero.Tags.create(name);
+					}
+				});
 			}
 			return 0;
 		},
@@ -711,8 +814,9 @@
 		collectTags(collection, out) {
 			let col = collection;
 			let isSelf = true;
-			let guard = 0;
-			while (col && guard++ < 100) {
+			const seen = new Set();
+			while (col && !seen.has(col.id)) {
+				seen.add(col.id);
 				const rules = this._byKey.get(col.libraryID + "/" + col.key);
 				if (rules) {
 					for (const rule of rules) {
@@ -731,6 +835,10 @@
 		 * 不逐库全表扫描，只遍历"条目直接放进来就会得到标签"的分类。 */
 		async applyToExisting(onProgress) {
 			if (this._shuttingDown) return { updated: 0, failed: 0, scanFailed: 0 };
+			if (this._timer) {
+				clearTimeout(this._timer);
+				this._timer = null;
+			}
 			let scanFailed = 0;
 			const libraryIDs = [...new Set(this._rules.map(r => r.libraryID))];
 			for (const libraryID of libraryIDs) {
@@ -775,8 +883,15 @@
 			const result = { updated: 0, failed: 0, scanFailed };
 			while (this._queue.size && !this._shuttingDown) {
 				const r = await this.flush(onProgress);
-				result.updated += r.updated;
-				result.failed += r.failed;
+				if (r && r.error) {
+					result.failed += this._queue.size;
+					this._queue.clear();
+					break;
+				}
+				if (r) {
+					result.updated += r.updated || 0;
+					result.failed += r.failed || 0;
+				}
 			}
 			return result;
 		},
@@ -784,7 +899,7 @@
 		notifyUser(text) {
 			try {
 				// Zotero 的非模态提示窗；没有该 API 时退回日志
-				if (typeof Zotero.ProgressWindow != "function") throw new Error("no ProgressWindow");
+				if (typeof Zotero.ProgressWindow !== "function") throw new Error("no ProgressWindow");
 				const win = new Zotero.ProgressWindow();
 				win.changeHeadline("Collection Tag");
 				const line = new win.ItemProgress("", text);
@@ -794,6 +909,7 @@
 				win.startCloseTimer(5000);
 			}
 			catch (e) {
+				Zotero.logError(e);
 				Zotero.debug("[Collection Tag] " + text);
 			}
 		}

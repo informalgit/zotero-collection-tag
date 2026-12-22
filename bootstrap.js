@@ -5,8 +5,10 @@ let shutdownRequested = false;
 function install() {}
 
 function shutdownInstance(ct) {
+	if (!ct) return Promise.resolve();
 	ct.shutdown();
 	if (Zotero.CollectionTag === ct) delete Zotero.CollectionTag;
+	return typeof ct.waitForIdle === "function" ? ct.waitForIdle() : Promise.resolve();
 }
 
 async function startup({ id, version, rootURI }) {
@@ -18,21 +20,22 @@ async function startup({ id, version, rootURI }) {
 		allowUnsafeURL: true
 	});
 	const ct = Zotero.CollectionTag;
+	if (!ct) return;
 	try {
 		ct.init({ id, version, rootURI });
 		await ct.registerPane();
 		// register() 期间可能已关闭；此时要用局部引用注销晚注册的面板
-		if (shutdownRequested) shutdownInstance(ct);
+		if (shutdownRequested) await shutdownInstance(ct);
 	}
 	catch (e) {
 		Zotero.logError(e);
-		shutdownInstance(ct);
+		await shutdownInstance(ct);
 	}
 }
 
-function shutdown() {
+async function shutdown() {
 	shutdownRequested = true;
-	if (Zotero.CollectionTag) shutdownInstance(Zotero.CollectionTag);
+	if (Zotero.CollectionTag) await shutdownInstance(Zotero.CollectionTag);
 }
 
 // 卸载不等于删除用户配置；重新安装后仍应能恢复规则

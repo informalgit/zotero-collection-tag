@@ -2,9 +2,10 @@ const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { test } = require("node:test");
-const { runInNewContext } = require("node:vm");
+const { createContext, runInContext, runInNewContext } = require("node:vm");
 
 const source = readFileSync(join(__dirname, "../content/collectionTag.js"), "utf8");
+const bootstrapSource = readFileSync(join(__dirname, "../bootstrap.js"), "utf8");
 
 function fixture() {
 	const collection = { id: 1, key: "COLLECT1", libraryID: 1 };
@@ -115,7 +116,7 @@ function fixture() {
 		get rebuilds() { return rebuilds; },
 		metrics,
 		setRule(tag) {
-			plugin.saveRules([{ libraryID: 1, collectionKey: collection.key, tags: [tag] }]);
+			plugin._applyRules([{ libraryID: 1, collectionKey: collection.key, tags: [tag] }]);
 		}
 	};
 }
@@ -181,7 +182,7 @@ test("batch preparation skips unmatched events and bulk-loads only required data
 test("multiple new tags are applied with one setTags call and never overwrite existing tag types", async () => {
 	const f = fixture();
 	f.setRule("first");
-	f.plugin.saveRules([{ libraryID: 1, collectionKey: "COLLECT1", tags: ["first", "second", "third"] }]);
+	f.plugin._applyRules([{ libraryID: 1, collectionKey: "COLLECT1", tags: ["first", "second", "third"] }]);
 	const original = [{ tag: "protected", type: 1 }, { tag: "first", type: 1 }];
 	const obj = f.item(10, original);
 	const result = await f.plugin.flush();
@@ -212,7 +213,7 @@ test("backfill scans only rule-bound collections and opted-in descendants", asyn
 	child.getChildItems = () => [childItem];
 	sibling.getChildItems = () => { throw new Error("unconfigured sibling must not be scanned"); };
 	f.plugin._queue.clear();
-	f.plugin.saveRules([{ libraryID: 1, collectionKey: "COLLECT1", includeSubcollections: true, tags: ["automatic"] }]);
+	f.plugin._applyRules([{ libraryID: 1, collectionKey: "COLLECT1", includeSubcollections: true, tags: ["automatic"] }]);
 	const result = await f.plugin.applyToExisting();
 	assert.equal(result.updated, 2);
 	assert.equal(result.failed, 0);
@@ -238,6 +239,116 @@ test("permission change during preparation prevents writing", async () => {
   f.Zotero.Libraries.get=()=>({editable:false});
   return writes;
  };
- assert.equal((await f.plugin.flush()).updated,0);
- assert.deepEqual(f.itemTags.get(1),[]);
+	assert.equal((await f.plugin.flush()).updated,0);
+	assert.deepEqual(f.itemTags.get(1),[]);
+});
+
+test("flush returns safe summary object on waitForSync error so applyToExisting exits without crashing or looping", async () => {
+	const f = fixture();
+	f.setRule("auto");
+	const col = f.collections.get(1);
+	const it = f.item(1);
+	col.getChildItems = async () => [it];
+	f.plugin._queue.clear();
+	f.plugin.waitForSync = async () => { throw new Error("sync note broken"); };
+	const res = await f.plugin.applyToExisting();
+	assert.equal(res.updated, 0);
+	assert.equal(res.failed, 1);
+});
+
+test("writeChunk batches new tag creation into one transaction and caps retries on unresolvable tags", async () => {
+	const f = fixture();
+	let txCount = 0;
+	const origTx = f.Zotero.DB.executeTransaction;
+	f.Zotero.DB.executeTransaction = async (...args) => { txCount++; return origTx(...args); };
+	f.plugin._applyRules([{ libraryID: 1, collectionKey: "COLLECT1", tags: ["t1", "t2", "t3"] }]);
+	f.item(1);
+	const r1 = await f.plugin.flush();
+	assert.equal(r1.updated, 1);
+	// 1 scan tx + 1 batched create tx + 1 write tx = 3
+	assert.equal(txCount, 3);
+
+	f.Zotero.Tags.create = async () => {};
+	f.plugin._applyRules([{ libraryID: 1, collectionKey: "COLLECT1", tags: ["never-created"] }]);
+	f.item(2);
+	const r2 = await f.plugin.flush();
+	assert.equal(r2.updated, 0);
+	assert.equal(r2.failed, 1);
+});
+
+test("collectTags guards against parent-child collection cycles", () => {
+	const f = fixture();
+	f.collections.set(10, { id: 10, key: "CYC1", libraryID: 1, parentID: 11 });
+	f.collections.set(11, { id: 11, key: "CYC2", libraryID: 1, parentID: 10 });
+	f.plugin._applyRules([{ libraryID: 1, collectionKey: "CYC1", includeSubcollections: true, tags: ["cyc"] }]);
+	assert.deepEqual([...f.plugin.collectTags(f.collections.get(10), new Set())], ["cyc"]);
+});
+
+test("bootstrap shutdown awaits in-flight flush and cleans up Zotero.CollectionTag", async () => {
+	let releaseSave, unblockSave;
+	const saveStarted = new Promise(r => { releaseSave = r; });
+	const saveBlocker = new Promise(r => { unblockSave = r; });
+	let unregisteredPane = null;
+	let unregisteredObs = null;
+	const itemObj = {
+		id: 1, libraryID: 1, _loaded: { collections: true, tags: true },
+		isTopLevelItem: () => true, getCollections: () => [1], getTags: () => [],
+		setTags() {}, _clearChanged() {}, reload: async () => {},
+		async save() { releaseSave(); await saveBlocker; }
+	};
+	const configPayload = encodeURIComponent(JSON.stringify({
+		version: 1,
+		rules: [{ library: "user", collectionKey: "C1", includeSubcollections: false, tags: ["t1"] }]
+	}));
+	const configNote = {
+		id: 99, key: "CFG99", libraryID: 1, deleted: false,
+		isNote: () => true, isTopLevelItem: () => true,
+		getNote: () => "<p>Collection Tag — Configuration (do not edit or delete)</p><p>COLLECTION_TAG_CONFIG_V1:" + configPayload + "</p>"
+	};
+	class Search {
+		addCondition() {}
+		async search() { return [99]; }
+	}
+	const Zotero = {
+		initializationPromise: Promise.resolve(),
+		Search,
+		Collections: { get: () => ({ id: 1, key: "C1", libraryID: 1, parentID: false }) },
+		Libraries: { userLibraryID: 1, get: () => ({ id: 1, editable: true }) },
+		Items: {
+			get: id => id === 99 ? configNote : itemObj,
+			getAsync: async id => Array.isArray(id) ? [itemObj] : (id === 99 ? configNote : itemObj),
+			loadDataTypes: async () => {}
+		},
+		Tags: { getID: () => 1, create: async () => {} },
+		DB: { executeTransaction: async fn => fn() },
+		Notifier: { registerObserver: () => "obs-1", unregisterObserver: id => { unregisteredObs = id; } },
+		PreferencePanes: { register: async () => "pane-1", unregister: id => { unregisteredPane = id; } },
+		logError() {},
+		debug() {}
+	};
+	const ctx = createContext({
+		Zotero,
+		Services: { scriptloader: { loadSubScriptWithOptions: () => runInContext(source, ctx) } },
+		setTimeout,
+		clearTimeout
+	});
+	ctx.globalThis = ctx;
+	runInContext(bootstrapSource, ctx);
+
+	await ctx.startup({ id: "collection-tag@local", version: "1.3.0", rootURI: "jar:test!/" });
+	await Zotero.CollectionTag.waitForIdle();
+	Zotero.CollectionTag.enqueue(1, 1);
+	const flushP = Zotero.CollectionTag.flush();
+	await saveStarted;
+
+	let stopped = false;
+	const stopP = ctx.shutdown().then(() => { stopped = true; });
+	await Promise.resolve();
+	assert.equal(stopped, false);
+	unblockSave();
+	await Promise.all([flushP, stopP]);
+
+	assert.equal(Zotero.CollectionTag, undefined);
+	assert.equal(unregisteredObs, "obs-1");
+	assert.equal(unregisteredPane, "pane-1");
 });

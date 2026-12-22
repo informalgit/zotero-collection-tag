@@ -18,6 +18,11 @@
 	let discardBtn = null;
 	let applyBtn = null;
 	let statusEl = null;
+	let configNameInput = null;
+	let saveConfigNameBtn = null;
+	let showInLibBtn = null;
+	let configHintEl = null;
+	let loadedConfigTitle = "";
 
 	let collectionsByRef = new Map();
 	let pathLabelCache = null;
@@ -32,9 +37,10 @@
 	let flashTimer = null;
 	let rootObserver = null;
 	let guards = null;
+	let unloadHandler = null;
+	let activeOnRulesChanged = null;
 	let initGeneration = 0;
 	let loadedRules = "";
-	let syncBtn = null;
 	let busy = false;
 
 	function h(tag, props, children) {
@@ -219,10 +225,59 @@
 		}
 	}
 
+	function normalizeTagName(raw) {
+		return String(raw || "").trim().normalize("NFC");
+	}
+
+	function clearRowTimer(row) {
+		if (row && row._blurTimer) {
+			clearTimeout(row._blurTimer);
+			row._blurTimer = null;
+		}
+	}
+
+	function disposeRow(row) {
+		clearRowTimer(row);
+		if (row && row._el && row._el.parentNode) {
+			row._el.parentNode.removeChild(row._el);
+		}
+	}
+
+	function disposeAllRows() {
+		for (const row of rows) clearRowTimer(row);
+	}
+
+	function updateActiveOption(row) {
+		if (!row._list) return;
+		const children = row._list.children;
+		for (let i = 0; i < children.length; i++) {
+			children[i].classList.toggle("ct-option-active", i === row._activeIdx);
+		}
+		if (row._activeIdx >= 0 && children[row._activeIdx]) {
+			children[row._activeIdx].scrollIntoView({ block: "nearest" });
+		}
+	}
+
+	function addTagToRow(row, rawValue) {
+		const value = normalizeTagName(rawValue);
+		if (!value) return false;
+		// 大小写敏感：与条目上的去重规则保持一致
+		if (!row.tags.includes(value)) {
+			row.tags = [...row.tags, value];
+			row.error = "";
+			renderChips(row);
+			updateRowError(row);
+			return true;
+		}
+		return false;
+	}
+
 	function renderSuggestions(row, query) {
 		if (!suggestionsLoaded) {
 			row._list.textContent = "正在加载标签…";
 			row._list.hidden = false;
+			row._matches = [];
+			row._activeIdx = -1;
 			if (!row._suggestionPending) {
 				row._suggestionPending = true;
 				ensureSuggestions().then(() => {
@@ -244,15 +299,21 @@
 				if (matches.length === 50) break;
 			}
 		}
+		row._matches = matches;
+		if (typeof row._activeIdx !== "number" || row._activeIdx >= matches.length) row._activeIdx = -1;
 		row._list.textContent = "";
 		if (!matches.length) {
 			row._list.hidden = true;
 			return;
 		}
-		for (const name of matches) {
+		for (let idx = 0; idx < matches.length; idx++) {
+			const name = matches[idx];
 			const selected = row.tags.includes(name);
+			const active = idx === row._activeIdx;
 			row._list.appendChild(h("div", {
-				class: "ct-option" + (selected ? " ct-option-selected" : ""),
+				class: "ct-option"
+					+ (selected ? " ct-option-selected" : "")
+					+ (active ? " ct-option-active" : ""),
 				text: name,
 				onmousedown: (e) => {
 					// mousedown + preventDefault：避免输入框先失焦导致下拉关闭
@@ -371,38 +432,62 @@
 		const input = h("input", { class: "ct-tag-input", type: "text", placeholder: "添加标签…" });
 		const list = h("div", { class: "ct-suggest", hidden: true });
 
-		input.addEventListener("input", () => renderSuggestions(row, input.value));
+		input.addEventListener("input", () => {
+			row._activeIdx = -1;
+			renderSuggestions(row, input.value);
+			if (normalizeTagName(input.value)) setDirty(true);
+		});
 		input.addEventListener("focus", () => {
-			if (row._blurTimer) {
-				clearTimeout(row._blurTimer);
-				row._blurTimer = null;
-			}
+			clearRowTimer(row);
 			renderSuggestions(row, input.value);
 		});
 		input.addEventListener("blur", () => {
 			row._blurTimer = setTimeout(() => {
 				list.hidden = true;
+				row._activeIdx = -1;
 				row._blurTimer = null;
 			}, 150);
 		});
 		input.addEventListener("keydown", (e) => {
-			if (e.key == "Enter") {
+			if (e.key === "ArrowDown") {
+				if (list.hidden) renderSuggestions(row, input.value);
+				if (row._matches && row._matches.length) {
+					e.preventDefault();
+					row._activeIdx = (row._activeIdx + 1) % row._matches.length;
+					updateActiveOption(row);
+				}
+			}
+			else if (e.key === "ArrowUp") {
+				if (!list.hidden && row._matches && row._matches.length) {
+					e.preventDefault();
+					row._activeIdx = row._activeIdx <= 0 ? row._matches.length - 1 : row._activeIdx - 1;
+					updateActiveOption(row);
+				}
+			}
+			else if (e.key === "Enter") {
 				e.preventDefault();
 				if (busy) return;
-				const value = input.value.trim();
-				// 大小写敏感：与条目上的去重规则保持一致
-				if (value && !row.tags.includes(value)) {
-					row.tags = [...row.tags, value];
+				if (!list.hidden && row._activeIdx >= 0 && row._matches && row._activeIdx < row._matches.length) {
+					const picked = row._matches[row._activeIdx];
+					const selected = row.tags.includes(picked);
+					row.tags = selected
+						? row.tags.filter(t => t !== picked)
+						: [...row.tags, picked];
 					row.error = "";
 					renderChips(row);
 					updateRowError(row);
 					setDirty(true);
 				}
+				else if (addTagToRow(row, input.value)) {
+					setDirty(true);
+				}
 				input.value = "";
+				row._activeIdx = -1;
 				renderSuggestions(row, "");
 			}
-			else if (e.key == "Escape") {
+			else if (e.key === "Escape") {
 				list.hidden = true;
+				row._activeIdx = -1;
 			}
 		});
 
@@ -413,23 +498,17 @@
 			onclick: () => {
 				if (busy) return;
 				rows = rows.filter(r => r !== row);
-				renderRows();
+				disposeRow(row);
+				if (!rows.length) {
+					rowsEl.textContent = "";
+					rowsEl.appendChild(h("div", { class: "ct-empty", text: "还没有规则。点「添加规则」开始。" }));
+				}
 				setDirty(true);
 			}
 		});
 
 		const errorEl = h("div", { class: "ct-error", hidden: true });
-
-		row._chips = chips;
-		row._input = input;
-		row._list = list;
-		row._errorEl = errorEl;
-		row._blurTimer = null;
-
-		renderChips(row);
-		updateRowError(row);
-
-		return h("div", { class: "ct-row" }, [
+		const el = h("div", { class: "ct-row" }, [
 			h("div", { class: "ct-row-main" }, [
 				select,
 				h("div", { class: "ct-tags" }, [chips, input, list]),
@@ -437,9 +516,24 @@
 			]),
 			errorEl
 		]);
+
+		row._el = el;
+		row._chips = chips;
+		row._input = input;
+		row._list = list;
+		row._errorEl = errorEl;
+		row._blurTimer = null;
+		row._activeIdx = -1;
+		row._matches = [];
+
+		renderChips(row);
+		updateRowError(row);
+
+		return el;
 	}
 
 	function renderRows() {
+		disposeAllRows();
 		rowsEl.textContent = "";
 		if (!rows.length) {
 			rowsEl.appendChild(h("div", { class: "ct-empty", text: "还没有规则。点「添加规则」开始。" }));
@@ -448,10 +542,31 @@
 		for (const row of rows) rowsEl.appendChild(renderRow(row));
 	}
 
+	function appendEmptyRow() {
+		const hadRows = rows.length > 0;
+		const row = newEmptyRow();
+		rows.push(row);
+		if (!hadRows) rowsEl.textContent = "";
+		rowsEl.appendChild(renderRow(row));
+		setDirty(true);
+	}
+
+	function commitPendingTagInputs() {
+		for (const row of rows) {
+			if (!row._input) continue;
+			const pending = normalizeTagName(row._input.value);
+			if (pending) {
+				addTagToRow(row, pending);
+				row._input.value = "";
+			}
+		}
+	}
+
 	/* ---------- 保存 / 放弃 / 补打 ---------- */
 
 	async function save() {
 		if (busy) return;
+		commitPendingTagInputs();
 		let ok = true;
 		const seen = new Set();
 		for (const row of rows) {
@@ -480,10 +595,12 @@
 				includeSubcollections: !!c.includeSubcollections,
 				tags: [...r.tags]
 			}))), loadedRules);
+			disposeAllRows();
 			rows = rowsFromRules();
 			renderRows();
 			setDirty(false);
-			flash(CT.syncEnabled() ? "已保存，等待 Zotero 数据同步" : "已保存");
+			updateConfigUI();
+			flash("已保存到 Zotero 配置笔记，等待数据同步");
 		}
 		catch (e) {
 			Zotero.logError(e);
@@ -492,37 +609,66 @@
 		finally { busy = false; }
 	}
 
-	function updateSyncButton() {
-		if (syncBtn) syncBtn.textContent = CT.syncEnabled() ? "关闭配置同步" : "启用配置同步";
+	function updateConfigUI({ forceInput = false } = {}) {
+		if (!configNameInput || typeof CT.getConfigInfo !== "function") return;
+		const info = CT.getConfigInfo();
+		const userUntouched = configNameInput.value === loadedConfigTitle && document.activeElement !== configNameInput;
+		if (forceInput || userUntouched || !loadedConfigTitle) {
+			configNameInput.value = info.title;
+		}
+		loadedConfigTitle = info.title;
+		if (configHintEl) {
+			configHintEl.textContent = info.exists
+				? "保存在个人库独立笔记中（按正文标记识别，不新增标签；修改文件名不影响跨设备同步）。"
+				: "尚未创建配置笔记，保存规则或配置文件名后将自动创建于「我的文库」（不新增标签）。";
+		}
 	}
 
-	async function toggleSync() {
+	async function saveConfigName() {
 		if (busy) return;
-		if (dirty) { flash("请先保存或放弃改动"); return; }
-		busy = true;
-		syncBtn.disabled = true;
-		try {
-			if (CT.syncEnabled()) {
-				if (!window.confirm("关闭本设备的配置同步？云端配置笔记和本地规则会保留。")) return;
-				await CT.disableSync();
-			}
-			else {
-				if (!window.confirm("请先完成 Zotero 数据同步。启用后个人库中会保存专用配置笔记；若已有云端配置，将以其为准并备份本地规则。仅在首台设备确认没有云端配置后创建。继续？")) return;
-				await CT.enableSync(() => window.confirm("本设备尚未找到配置笔记。确认这是首台设备，且已完成 Zotero 同步？若其他设备已启用，请取消并先同步。"));
-			}
-			rows = rowsFromRules();
-			renderRows();
-			setDirty(false);
-			updateSyncButton();
-			flash(CT.syncEnabled() ? "已启用；请运行 Zotero 数据同步" : "本设备已关闭配置同步");
+		const nextTitle = String(configNameInput?.value || "").trim();
+		if (!nextTitle) {
+			flash("配置文件名不能为空");
+			return;
 		}
-		catch (e) { Zotero.logError(e); setStatus("同步操作失败：" + e.message); }
-		finally { busy = false; syncBtn.disabled = false; }
+		busy = true;
+		saveConfigNameBtn.disabled = true;
+		try {
+			await CT.saveConfigTitle(nextTitle);
+			updateConfigUI({ forceInput: true });
+			flash("配置文件名已保存，等待 Zotero 数据同步");
+		}
+		catch (e) {
+			Zotero.logError(e);
+			setStatus("配置文件名保存失败：" + e.message);
+		}
+		finally {
+			busy = false;
+			saveConfigNameBtn.disabled = false;
+		}
+	}
+
+	async function showInLibrary() {
+		if (busy) return;
+		showInLibBtn.disabled = true;
+		try {
+			await CT.showConfigNoteInLibrary();
+			updateConfigUI();
+			flash("已在文库中定位配置笔记");
+		}
+		catch (e) {
+			Zotero.logError(e);
+			setStatus("定位失败：" + e.message);
+		}
+		finally {
+			showInLibBtn.disabled = false;
+		}
 	}
 
 	function discard() {
 		if (busy) return;
 		if (dirty && !window.confirm("放弃未保存的改动？")) return;
+		disposeAllRows();
 		rows = rowsFromRules();
 		renderRows();
 		setDirty(false);
@@ -576,6 +722,27 @@
 		guards = null;
 	}
 
+	function cleanup() {
+		if (rootObserver) {
+			rootObserver.disconnect();
+			rootObserver = null;
+		}
+		if (flashTimer) {
+			clearTimeout(flashTimer);
+			flashTimer = null;
+		}
+		disposeAllRows();
+		removeGuards();
+		if (activeOnRulesChanged && CT && CT.onRulesChanged === activeOnRulesChanged) {
+			CT.onRulesChanged = null;
+		}
+		activeOnRulesChanged = null;
+		if (unloadHandler) {
+			window.removeEventListener("unload", unloadHandler);
+			unloadHandler = null;
+		}
+	}
+
 	function installGuards() {
 		removeGuards();
 		const nav = document.getElementById("prefs-navigation");
@@ -600,9 +767,10 @@
 			};
 			document.addEventListener("select", onSelect, true);
 		}
-		// 关闭整个设置窗口：尽力而为，拦不住就靠顶部的未保存标记兜底
+		// 关闭整个设置窗口：尽力而为，拦不住就靠顶部的未保存标记兜底；
+		// 插件正在关闭/热重载时不阻断窗口刷新。
 		const onBeforeUnload = (e) => {
-			if (!dirty) return;
+			if (!dirty || !CT || CT._shuttingDown) return;
 			e.preventDefault();
 			e.returnValue = "";
 		};
@@ -617,11 +785,9 @@
 
 	async function init(paneRoot) {
 		const generation = ++initGeneration;
-		if (rootObserver) {
-			rootObserver.disconnect();
-			rootObserver = null;
-		}
-		removeGuards();
+		cleanup();
+		unloadHandler = cleanup;
+		window.addEventListener("unload", unloadHandler);
 		root = paneRoot;
 		root.textContent = "";
 
@@ -636,9 +802,7 @@
 			disabled: true,
 			onclick: () => {
 				if (busy) return;
-				rows.push(newEmptyRow());
-				renderRows();
-				setDirty(true);
+				appendEmptyRow();
 			}
 		});
 		applyBtn = h("button", {
@@ -649,36 +813,69 @@
 			onclick: applyExisting
 		});
 		const saveBtn = h("button", { type: "button", text: "保存", onclick: save, disabled: true });
-		syncBtn = h("button", { type: "button", onclick: toggleSync, disabled: true });
-		updateSyncButton();
+
+		loadedConfigTitle = "";
+		configNameInput = h("input", {
+			type: "text",
+			class: "ct-config-input",
+			placeholder: "输入 Zotero 配置笔记名称…",
+			disabled: true
+		});
+		configNameInput.addEventListener("keydown", (e) => {
+			if (e.key === "Enter") {
+				e.preventDefault();
+				saveConfigName();
+			}
+		});
+		saveConfigNameBtn = h("button", {
+			type: "button",
+			text: "保存",
+			title: "保存 Zotero 中的配置文件名",
+			disabled: true,
+			onclick: saveConfigName
+		});
+		showInLibBtn = h("button", {
+			type: "button",
+			text: "在文库中显示",
+			title: "在 Zotero 个人库中定位并选中此配置文件",
+			disabled: true,
+			onclick: showInLibrary
+		});
+		configHintEl = h("div", { class: "ct-config-hint" });
+
+		const configSection = h("div", { class: "ct-config" }, [
+			h("div", { class: "ct-config-title", text: "Zotero 配置文件" }),
+			h("div", { class: "ct-config-row" }, [
+				h("label", { class: "ct-config-label", text: "配置文件名" }),
+				configNameInput,
+				saveConfigNameBtn,
+				showInLibBtn
+			]),
+			configHintEl
+		]);
 
 		const parts = [
 			h("div", { class: "ct-head" }, [
 				h("div", { class: "ct-title", text: "Collection Tag" }),
 				dirtyBadge
 			]),
-			h("div", { class: "ct-desc", text: "条目被加入下列分类时，自动打上对应的标签。" })
+			h("div", { class: "ct-desc", text: "条目被加入下列分类时，自动打上对应的标签。配置保存在 Zotero 个人库的独立笔记中，随 Zotero 自动同步。" }),
+			rowsEl,
+			h("div", { class: "ct-actions" }, [
+				addBtn,
+				applyBtn,
+				h("span", { class: "ct-spacer" }),
+				statusEl,
+				discardBtn,
+				saveBtn
+			]),
+			configSection
 		];
-		if (CT._corruptBackup) {
-			parts.push(h("div", {
-				class: "ct-error",
-				text: "规则配置读取失败，已按空规则处理；原始内容已备份到 collectionTag.rules.corrupt"
-			}));
-		}
-		parts.push(rowsEl);
-		parts.push(h("div", { class: "ct-actions" }, [
-			addBtn,
-			applyBtn,
-			syncBtn,
-			h("span", { class: "ct-spacer" }),
-			statusEl,
-			discardBtn,
-			saveBtn
-		]));
+		updateConfigUI({ forceInput: true });
 		root.appendChild(h("div", { class: "ct-pane" }, parts));
 
 		try {
-			await CT.refreshSync().catch(e => { Zotero.logError(e); setStatus("同步配置读取失败：" + e.message); });
+			await CT.refreshSync().catch(e => { Zotero.logError(e); setStatus("配置读取失败：" + e.message); });
 			await loadData();
 		}
 		catch (e) {
@@ -688,20 +885,26 @@
 		rows = rowsFromRules();
 		renderRows();
 		setDirty(false);
+		updateConfigUI({ forceInput: true });
 		installGuards();
 		addBtn.disabled = false;
 		applyBtn.disabled = false;
 		saveBtn.disabled = false;
-		syncBtn.disabled = false;
+		configNameInput.disabled = false;
+		saveConfigNameBtn.disabled = false;
+		showInLibBtn.disabled = false;
 		// 有远端更新时不覆盖未保存的草稿；下次保存会检测版本冲突。
 		const onRulesChanged = () => {
 			if (generation !== initGeneration || !root.isConnected) return;
+			updateConfigUI();
 			if (busy || dirty) { setStatus("配置已变化；如保存提示冲突，请放弃改动后重试"); return; }
+			disposeAllRows();
 			rows = rowsFromRules();
 			renderRows();
 			setDirty(false);
 			setStatus("已接收同步配置");
 		};
+		activeOnRulesChanged = onRulesChanged;
 		CT.onRulesChanged = onRulesChanged;
 	}
 
@@ -720,6 +923,8 @@
 			}
 		});
 		rootObserver.observe(document, { childList: true, subtree: true });
+		unloadHandler = cleanup;
+		window.addEventListener("unload", unloadHandler);
 	}
 
 	waitForRoot();

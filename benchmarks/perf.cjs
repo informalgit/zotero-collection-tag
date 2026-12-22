@@ -112,7 +112,9 @@ function fixture(source, n, match, newTagCount, existingTagCount, hot) {
 		Zotero, callback => { callback(); return 1; }, () => {}
 	);
 	const ct = Zotero.CollectionTag;
-	ct.saveRules([{ libraryID: 1, collectionKey: "A", tags: Array.from({ length: newTagCount }, (_, i) => "new-" + i) }]);
+	const benchRules = [{ libraryID: 1, collectionKey: "A", tags: Array.from({ length: newTagCount }, (_, i) => "new-" + i) }];
+	if (typeof ct._applyRules === "function") ct._applyRules(benchRules);
+	else ct.saveRules(benchRules);
 	for (let i = 0; i < n; i++) ct.enqueue(i + 1, i < match ? 1 : 2);
 	return { ct, count, items };
 }
