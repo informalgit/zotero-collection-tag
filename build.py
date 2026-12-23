@@ -18,6 +18,9 @@ def main():
         "content/preferences.xhtml",
         "content/preferences.js",
         "content/preferences.css",
+        "content/icons/icon.svg",
+        "content/icons/icon48.png",
+        "content/icons/icon96.png",
     )
     manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
     zotero = manifest.get("applications", {}).get("zotero", {})
