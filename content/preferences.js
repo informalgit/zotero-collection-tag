@@ -14,6 +14,7 @@
 
 	let root = null;
 	let rowsEl = null;
+	let rowCountEl = null;
 	let dirtyBadge = null;
 	let discardBtn = null;
 	let applyBtn = null;
@@ -179,6 +180,10 @@
 
 	/* ---------- 渲染 ---------- */
 
+	function updateRowCount() {
+		rowCountEl.textContent = rows.length + " 组";
+	}
+
 	function setDirty(value) {
 		dirty = !!value;
 		if (!dirty) leaveConfirmed = false;
@@ -210,7 +215,8 @@
 				h("button", {
 					type: "button",
 					class: "ct-chip-x",
-					title: "移除",
+					title: "移除标签",
+					"aria-label": "移除标签 " + tag,
 					text: "×",
 					onclick: () => {
 						if (busy) return;
@@ -345,6 +351,7 @@
 		const menulist = document.createXULElement("menulist");
 		menulist.setAttribute("class", "ct-menulist");
 		menulist.setAttribute("label", "添加分类…");
+		menulist.setAttribute("aria-label", "添加触发分类");
 		const popup = document.createXULElement("menupopup");
 		menulist.appendChild(popup);
 		const chips = h("div", { class: "ct-chips ct-collection-chips" });
@@ -356,7 +363,7 @@
 			for (const ref of row.collections) {
 				const found = collectionsByRef.get(collectionRefKey(ref));
 				const label = found ? found.label : "⚠ 不可用的分类（" + ref.collectionKey + "）";
-				const sub = h("input", { type: "checkbox" });
+				const sub = h("input", { type: "checkbox", "aria-label": "包含 " + label + " 的子分类" });
 				sub.checked = !!ref.includeSubcollections;
 				sub.addEventListener("change", () => {
 					if (busy) { sub.checked = !!ref.includeSubcollections; return; }
@@ -366,7 +373,7 @@
 				chips.appendChild(h("div", { class: "ct-collection-entry" }, [
 					h("span", { class: "ct-collection-name", title: label, text: label }),
 					h("label", { class: "ct-sub", title: "仅对此分类启用子分类继承" }, [sub, "包含子分类"]),
-					h("button", { type: "button", class: "ct-chip-x", title: "移除分类", text: "×",
+					h("button", { type: "button", class: "ct-chip-x", title: "移除分类", "aria-label": "移除分类 " + label, text: "×",
 						onclick: () => {
 							if (busy) return;
 							row.collections = row.collections.filter(c => collectionRefKey(c) !== collectionRefKey(ref));
@@ -421,15 +428,20 @@
 			buildItems();
 		});
 		renderSelected();
-		return h("div", { class: "ct-dd" }, [chips, menulist]);
+		return h("div", { class: "ct-dd" }, [
+			h("div", { class: "ct-cell-label", text: "触发分类" }),
+			chips, menulist
+		]);
 	}
 
 	function renderRow(row) {
 		const select = renderCollectionDropdown(row);
 
-
 		const chips = h("div", { class: "ct-chips" });
-		const input = h("input", { class: "ct-tag-input", type: "text", placeholder: "添加标签…" });
+		const input = h("input", {
+			class: "ct-tag-input", type: "text",
+			placeholder: "添加标签…", "aria-label": "自动添加的标签"
+		});
 		const list = h("div", { class: "ct-suggest", hidden: true });
 
 		input.addEventListener("input", () => {
@@ -495,6 +507,8 @@
 			type: "button",
 			class: "ct-remove",
 			text: "删除",
+			title: "删除此规则组",
+			"aria-label": "删除此规则组",
 			onclick: () => {
 				if (busy) return;
 				rows = rows.filter(r => r !== row);
@@ -503,15 +517,19 @@
 					rowsEl.textContent = "";
 					rowsEl.appendChild(h("div", { class: "ct-empty", text: "还没有规则。点「添加规则」开始。" }));
 				}
+				updateRowCount();
 				setDirty(true);
 			}
 		});
 
-		const errorEl = h("div", { class: "ct-error", hidden: true });
+		const errorEl = h("div", { class: "ct-error", role: "alert", hidden: true });
 		const el = h("div", { class: "ct-row" }, [
 			h("div", { class: "ct-row-main" }, [
 				select,
-				h("div", { class: "ct-tags" }, [chips, input, list]),
+				h("div", { class: "ct-tags" }, [
+					h("div", { class: "ct-cell-label", text: "自动添加标签" }),
+					chips, input, list
+				]),
 				removeBtn
 			]),
 			errorEl
@@ -535,6 +553,7 @@
 	function renderRows() {
 		disposeAllRows();
 		rowsEl.textContent = "";
+		updateRowCount();
 		if (!rows.length) {
 			rowsEl.appendChild(h("div", { class: "ct-empty", text: "还没有规则。点「添加规则」开始。" }));
 			return;
@@ -548,6 +567,7 @@
 		rows.push(row);
 		if (!hadRows) rowsEl.textContent = "";
 		rowsEl.appendChild(renderRow(row));
+		updateRowCount();
 		setDirty(true);
 	}
 
@@ -620,7 +640,7 @@
 		if (configHintEl) {
 			configHintEl.textContent = info.exists
 				? "保存在个人库独立笔记中（按正文标记识别，不新增标签；修改文件名不影响跨设备同步）。"
-				: "尚未创建配置笔记，保存规则或配置文件名后将自动创建于「我的文库」（不新增标签）。";
+				: "尚未创建配置笔记，保存规则或配置笔记名称后将自动创建于「我的文库」（不新增标签）。";
 		}
 	}
 
@@ -628,7 +648,7 @@
 		if (busy) return;
 		const nextTitle = String(configNameInput?.value || "").trim();
 		if (!nextTitle) {
-			flash("配置文件名不能为空");
+			flash("配置笔记名称不能为空");
 			return;
 		}
 		busy = true;
@@ -636,11 +656,11 @@
 		try {
 			await CT.saveConfigTitle(nextTitle);
 			updateConfigUI({ forceInput: true });
-			flash("配置文件名已保存，等待 Zotero 数据同步");
+			flash("配置笔记名称已保存，等待 Zotero 数据同步");
 		}
 		catch (e) {
 			Zotero.logError(e);
-			setStatus("配置文件名保存失败：" + e.message);
+			setStatus("配置笔记名称保存失败：" + e.message);
 		}
 		finally {
 			busy = false;
@@ -793,12 +813,13 @@
 
 		dirtyBadge = h("span", { class: "ct-dirty", hidden: true, text: "有未保存的改动" });
 		discardBtn = h("button", { type: "button", text: "放弃改动", onclick: discard, disabled: true });
-		statusEl = h("span", { class: "ct-status" });
+		statusEl = h("span", { class: "ct-status", role: "status", "aria-live": "polite" });
+		rowCountEl = h("span", { class: "ct-row-count" });
 		rowsEl = h("div", { class: "ct-rows" });
 
 		const addBtn = h("button", {
 			type: "button",
-			text: "添加规则",
+			text: "＋ 添加规则",
 			disabled: true,
 			onclick: () => {
 				if (busy) return;
@@ -812,12 +833,13 @@
 			disabled: true,
 			onclick: applyExisting
 		});
-		const saveBtn = h("button", { type: "button", text: "保存", onclick: save, disabled: true });
+		const saveBtn = h("button", { type: "button", class: "ct-primary", text: "保存规则", onclick: save, disabled: true });
 
 		loadedConfigTitle = "";
 		configNameInput = h("input", {
 			type: "text",
 			class: "ct-config-input",
+			id: "ct-config-note-name",
 			placeholder: "输入 Zotero 配置笔记名称…",
 			disabled: true
 		});
@@ -829,8 +851,8 @@
 		});
 		saveConfigNameBtn = h("button", {
 			type: "button",
-			text: "保存",
-			title: "保存 Zotero 中的配置文件名",
+			text: "保存名称",
+			title: "保存 Zotero 中的配置笔记名称",
 			disabled: true,
 			onclick: saveConfigName
 		});
@@ -844,9 +866,12 @@
 		configHintEl = h("div", { class: "ct-config-hint" });
 
 		const configSection = h("div", { class: "ct-config" }, [
-			h("div", { class: "ct-config-title", text: "Zotero 配置文件" }),
+			h("div", { class: "ct-config-title" }, [
+				h("span", { text: "Zotero 配置笔记" }),
+				h("span", { class: "ct-config-sync", text: "随 Zotero 原生同步" })
+			]),
 			h("div", { class: "ct-config-row" }, [
-				h("label", { class: "ct-config-label", text: "配置文件名" }),
+				h("label", { class: "ct-config-label", for: "ct-config-note-name", text: "笔记名称" }),
 				configNameInput,
 				saveConfigNameBtn,
 				showInLibBtn
@@ -856,18 +881,30 @@
 
 		const parts = [
 			h("div", { class: "ct-head" }, [
-				h("div", { class: "ct-title", text: "Collection Tag" }),
-				dirtyBadge
+				h("div", { class: "ct-heading" }, [
+					h("div", { class: "ct-title-line" }, [
+						h("div", { class: "ct-title", text: "Collection Tag" }),
+						dirtyBadge
+					]),
+					h("div", { class: "ct-desc", text: "条目加入指定分类时，自动添加对应标签。" })
+				]),
+				addBtn
 			]),
-			h("div", { class: "ct-desc", text: "条目被加入下列分类时，自动打上对应的标签。配置保存在 Zotero 个人库的独立笔记中，随 Zotero 自动同步。" }),
-			rowsEl,
+			h("div", { class: "ct-rules-title" }, [
+				h("span", { text: "自动标签规则" }),
+				rowCountEl
+			]),
+			h("div", { class: "ct-rule-table" }, [
+				h("div", { class: "ct-table-head" }, [
+					h("span", { text: "触发分类" }),
+					h("span", { text: "自动添加标签" }),
+					h("span", { text: "操作" })
+				]),
+				rowsEl
+			]),
 			h("div", { class: "ct-actions" }, [
-				addBtn,
-				applyBtn,
-				h("span", { class: "ct-spacer" }),
 				statusEl,
-				discardBtn,
-				saveBtn
+				h("div", { class: "ct-action-buttons" }, [applyBtn, discardBtn, saveBtn])
 			]),
 			configSection
 		];
