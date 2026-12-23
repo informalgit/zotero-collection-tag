@@ -252,7 +252,8 @@
 				src: this.rootURI + "content/preferences.xhtml",
 				scripts: [this.rootURI + "content/preferences.js"],
 				stylesheets: [this.rootURI + "content/preferences.css"],
-				label: "Collection Tag"
+				label: "Collection Tag",
+				image: this.rootURI + "content/icons/icon.svg"
 			});
 		},
 
