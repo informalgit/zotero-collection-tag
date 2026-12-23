@@ -253,7 +253,7 @@
 				scripts: [this.rootURI + "content/preferences.js"],
 				stylesheets: [this.rootURI + "content/preferences.css"],
 				label: "Collection Tag",
-				image: this.rootURI + "content/icons/icon.svg"
+				image: this.rootURI + "content/icons/icon48.png"
 			});
 		},
 

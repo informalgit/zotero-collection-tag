@@ -1,0 +1,56 @@
+name: Publish v1.4.2
+
+on:
+  push:
+    branches: [master, main]
+    paths:
+      - .github/workflows/publish-v1.4.2.yml
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    if: github.event.deleted == false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Test and verify release package
+        run: |
+          node --test tests/*.test.cjs
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from zipfile import ZipFile
+          manifest = json.loads(Path("manifest.json").read_text())
+          update = json.loads(Path("update.json").read_text())["addons"]["collection-tag@local"]["updates"][0]
+          assert manifest["version"] == update["version"] == "1.4.2"
+          assert update["update_link"].endswith("/v1.4.2/collection-tag.xpi")
+          with ZipFile("collection-tag.xpi") as package:
+              assert package.testzip() is None
+              for name in package.namelist():
+                  assert package.read(name) == Path(name).read_bytes(), name
+              for icon in manifest["icons"].values():
+                  assert icon in package.namelist(), icon
+          PY
+      - name: Create release and preserve the legacy update endpoint
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v1.4.2 collection-tag.xpi --target "$GITHUB_SHA" --title "Collection Tag v1.4.2" --latest --notes-file - <<'NOTES'
+          ## What's new / 更新内容
+
+          - Added the new Collection Tag icon to Zotero's plugin manager and settings pane.
+          - Added English and Chinese README navigation; compressed the banner image.
+          - Restored the MIT license section and simplified documentation.
+          - Updated the automatic-update URL to follow the repository's default branch.
+
+          Existing installations can upgrade directly from Zotero.
+          NOTES
+          # Existing installations still request raw.githubusercontent.com/.../master/update.json.
+          # A tag with this name preserves that URL after the branch is renamed.
+          git tag master "$GITHUB_SHA"
+          git push origin refs/tags/master
