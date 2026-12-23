@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="tileBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F7FAFC"/>
+      <stop offset="55%" stop-color="#E6EDF4"/>
+      <stop offset="100%" stop-color="#D4DFEA"/>
+    </linearGradient>
+    <linearGradient id="tileRim" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.95"/>
+      <stop offset="50%" stop-color="#CBD6E2" stop-opacity="0.7"/>
+      <stop offset="100%" stop-color="#9EB0C4" stop-opacity="0.85"/>
+    </linearGradient>
+    <linearGradient id="folderBack" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#EBF1F6"/>
+      <stop offset="100%" stop-color="#D7E1EB"/>
+    </linearGradient>
+    <linearGradient id="paperSheet" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#EEF3F8"/>
+    </linearGradient>
+    <linearGradient id="folderFront" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.94"/>
+      <stop offset="65%" stop-color="#F1F5F9" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#DCE5EF" stop-opacity="0.96"/>
+    </linearGradient>
+    <linearGradient id="tagBody" x1="12%" y1="6%" x2="88%" y2="94%">
+      <stop offset="0%" stop-color="#FF7A6B"/>
+      <stop offset="45%" stop-color="#F85A4B"/>
+      <stop offset="100%" stop-color="#D9362B"/>
+    </linearGradient>
+    <linearGradient id="tagGloss" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="folderShadow" x="-12%" y="-12%" width="124%" height="132%">
+      <feDropShadow dx="0" dy="10" stdDeviation="10" flood-color="#5B7088" flood-opacity="0.22"/>
+    </filter>
+    <filter id="tagShadow" x="-18%" y="-14%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="14" stdDeviation="12" flood-color="#7A1D16" flood-opacity="0.32"/>
+    </filter>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="108" ry="108" fill="url(#tileBg)" stroke="url(#tileRim)" stroke-width="6"/>
+  <rect x="24" y="24" width="464" height="464" rx="100" ry="100" fill="none" stroke="#FFFFFF" stroke-opacity="0.65" stroke-width="2"/>
+  <g filter="url(#folderShadow)">
+    <path d="M98 158 C98 144 109 133 123 133 L204 133 C214 133 222 138 228 146 L239 160 L389 160 C403 160 414 171 414 185 L414 352 C414 366 403 377 389 377 L123 377 C109 377 98 366 98 352 Z" fill="url(#folderBack)" stroke="#C8D4E2" stroke-width="3"/>
+    <rect x="114" y="176" width="284" height="186" rx="18" ry="18" fill="url(#paperSheet)" stroke="#DCE4EE" stroke-width="2.5"/>
+    <path d="M84 218 C84 205 94 195 107 195 L405 195 C418 195 428 205 428 218 L414 356 C412 370 401 380 387 380 L125 380 C111 380 100 370 98 356 Z" fill="url(#folderFront)" stroke="#FFFFFF" stroke-width="3"/>
+    <path d="M107 198 L405 198" stroke="#FFFFFF" stroke-opacity="0.9" stroke-width="2.5" stroke-linecap="round"/>
+  </g>
+  <g filter="url(#tagShadow)">
+    <g transform="translate(264 282) rotate(44)">
+      <path fill-rule="evenodd" d="M-112 -52 C-112 -68 -99 -80 -83 -80 L-26 -80 C-14 -80 -3 -75 5 -67 L116 44 C128 56 128 76 116 88 L58 146 C46 158 26 158 14 146 L-97 35 C-106 26 -112 14 -112 1 Z M-64 -48 A19 19 0 1 0 -64 -10 A19 19 0 1 0 -64 -48 Z" transform="rotate(-44) translate(-8 -18)" fill="url(#tagBody)" stroke="#FF9B8E" stroke-opacity="0.7" stroke-width="2.5"/>
+      <path d="M-98 -68 L-26 -68 C-16 -68 -7 -64 0 -57 L58 1 C18 8 -28 24 -70 44 L-96 18 C-102 12 -105 4 -105 -5 L-105 -54 C-105 -62 -102 -68 -98 -68 Z" transform="rotate(-44) translate(-8 -18)" fill="url(#tagGloss)"/>
+    </g>
+  </g>
+</svg>
