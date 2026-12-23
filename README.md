@@ -19,17 +19,6 @@ Zotero 插件：条目加入分类时自动增加配置的普通标签，不移�
 - **自定义文件名与快速定位**：在设置页下方「Zotero 配置笔记」中可直接修改该配置笔记的名称并点击「保存名称」，改名会自动同步到其他设备且不会丢失关联；点击「在文库中显示」可在 Zotero 主窗口直接定位选中该笔记。
 - **安全保护**：多份配置笔记冲突、正文损坏、群组库尚未同步或过期草稿写入都会被拦截提示，避免静默覆盖云端规则。
 
-## 开发与测试
+## 开源协议
 
-```sh
-node --test tests/*.test.cjs
-python build.py
-```
-
-Windows 下可使用独立测试窗口脚本源码直连调试（完全隔离主文库，免反复手动安装 `.xpi`）：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\dev-launch.ps1
-```
-
-需要重置空白测试库时附加 `-Reset`；若 Zotero 未装在默认路径，可通过 `-ZoteroExe` 或环境变量 `ZOTERO_EXE` 指定。
+本项目采用 [MIT License](LICENSE) 开源协议。
