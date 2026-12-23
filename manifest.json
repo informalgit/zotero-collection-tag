@@ -1,8 +1,12 @@
 {
 	"manifest_version": 2,
 	"name": "Collection Tag",
-	"version": "1.4.1",
+	"version": "1.4.0",
 	"description": "条目加入指定分类时自动打标签；配置保存在 Zotero 个人库独立笔记中并自动同步",
+	"icons": {
+		"48": "content/icons/icon.svg",
+		"96": "content/icons/icon.svg"
+	},
 	"applications": {
 		"zotero": {
 			"id": "collection-tag@local",
