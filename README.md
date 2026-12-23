@@ -1,4 +1,4 @@
-# Collection Tag v1.4.0
+# Collection Tag v1.4.1
 
 Zotero 插件：条目加入分类时自动增加配置的普通标签，不移除已有标签。
 
