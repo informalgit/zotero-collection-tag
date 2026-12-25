@@ -3,8 +3,8 @@
     "collection-tag@local": {
       "updates": [
         {
-          "version": "1.4.2",
-          "update_link": "https://github.com/informalgit/zotero-collection-tag/releases/download/v1.4.2/collection-tag.xpi",
+          "version": "1.4.3",
+          "update_link": "https://github.com/informalgit/zotero-collection-tag/releases/download/v1.4.3/collection-tag.xpi",
           "applications": {
             "zotero": {
               "strict_min_version": "10.0",

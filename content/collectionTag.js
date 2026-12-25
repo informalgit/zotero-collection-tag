@@ -461,7 +461,7 @@
 			}
 			const selected = await pane.selectItem(note.id, { inLibraryRoot: true });
 			if (selected === false) throw new Error("未能在文库中定位到配置笔记");
-			Zotero.getMainWindow?.()?.focus();
+			(pane.document?.defaultView || Zotero.getMainWindow?.())?.focus();
 			return note.id;
 		},
 

@@ -352,3 +352,50 @@ test("bootstrap shutdown awaits in-flight flush and cleans up Zotero.CollectionT
 	assert.equal(unregisteredObs, "obs-1");
 	assert.equal(unregisteredPane, "pane-1");
 });
+
+test("showConfigNoteInLibrary focuses the window owning the active ZoteroPane in multi-window Zotero 11", async () => {
+	const focused = [];
+	const configNote = {
+		id: 99,
+		key: "CFG99",
+		deleted: false,
+		isNote: () => true,
+		isTopLevelItem: () => true,
+		getNote: () => '<p>Config</p><pre>COLLECTION_TAG_CONFIG_V1:\n{"version":1,"rules":[]}</pre>'
+	};
+	class Search {
+		addCondition() {}
+		async search() { return [99]; }
+	}
+	const mainWin = { focus: () => focused.push("mainWin") };
+	const secondaryWin = { focus: () => focused.push("secondaryWin") };
+	const selectedCalls = [];
+	const Zotero = {
+		Search,
+		Libraries: { userLibraryID: 1 },
+		Items: {
+			getAsync: async id => id === 99 ? configNote : null,
+			loadDataTypes: async () => {}
+		},
+		getMainWindow: () => mainWin,
+		getActiveZoteroPane: () => ({
+			document: { defaultView: secondaryWin },
+			selectItem: async (id, opts) => {
+				selectedCalls.push({ id, opts });
+				return true;
+			}
+		}),
+		logError() {},
+		debug() {}
+	};
+	const ctx = createContext({ Zotero, setTimeout, clearTimeout });
+	ctx.globalThis = ctx;
+	runInContext(source, ctx);
+
+	const id = await Zotero.CollectionTag.showConfigNoteInLibrary();
+	assert.equal(id, 99);
+	assert.equal(selectedCalls.length, 1);
+	assert.equal(selectedCalls[0].id, 99);
+	assert.equal(selectedCalls[0].opts.inLibraryRoot, true);
+	assert.deepEqual(focused, ["secondaryWin"]);
+});
